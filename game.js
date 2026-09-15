@@ -407,6 +407,10 @@ const sceneCanvas = document.getElementById('scene3d');
 const sceneGameplayCanvas = document.getElementById('scene3d-gameplay');
 const canvas = document.getElementById('game');
 const sceneOverlayCanvas = document.getElementById('scene3d-overlay');
+const nameEntry = document.getElementById('name-entry');
+const nameForm = document.getElementById('name-form');
+const playerName = document.getElementById('player-name');
+const skipName = document.getElementById('skip-name');
 const ctx = canvas.getContext('2d');
 canvas.width = W;
 canvas.height = H;
@@ -1536,7 +1540,6 @@ let mouseX = W / 2, mouseY = H / 2;
 let shake = { x: 0, y: 0, intensity: 0, kickX: 0, kickY: 0 };
 let effects = { widePaddle: 0, fireBall: 0, megaBall: 0 };
 let stageTimerMs = 0;
-let nameInput = '';
 let frameCount = 0;
 let comboDisplay = { value: 0, scale: 1, alpha: 0, label: '' };
 let depthPulse = 0;
@@ -1665,6 +1668,35 @@ function loadLevel(idx) {
 // INPUT HANDLING
 // ═══════════════════════════════════════════════════════════════
 const pressedKeys = new Set();
+let suppressSpaceRepeat = false;
+let isComposingName = false;
+
+function closeNameEntry() {
+    nameEntry.hidden = true;
+    canvas.inert = false;
+    pressedKeys.clear();
+    state = 'RANKING';
+    canvas.focus({ preventScroll: true });
+}
+
+nameForm.addEventListener('submit', (event) => {
+    event.preventDefault();
+    if (state !== 'NAME_INPUT' || isComposingName) return;
+    const name = playerName.value.trim();
+    if (!name || name.length > 10) {
+        playerName.setCustomValidity('Enter a name with 1 to 10 characters.');
+        playerName.reportValidity();
+        return;
+    }
+    addRankingEntry(name, score, level + 1);
+    closeNameEntry();
+});
+playerName.addEventListener('input', () => playerName.setCustomValidity(''));
+playerName.addEventListener('compositionstart', () => { isComposingName = true; });
+playerName.addEventListener('compositionend', () => { isComposingName = false; });
+skipName.addEventListener('click', () => {
+    if (state === 'NAME_INPUT') closeNameEntry();
+});
 
 function updatePointerPosition(event) {
     const rect = canvas.getBoundingClientRect();
@@ -1708,8 +1740,18 @@ function hitTest(btn) {
 }
 
 function proceedFromGameOver() {
-    if (isHighScore(score)) { state = 'NAME_INPUT'; nameInput = ''; }
-    else state = 'RANKING';
+    if (!isHighScore(score)) { state = 'RANKING'; return; }
+    state = 'NAME_INPUT';
+    pressedKeys.clear();
+    isComposingName = false;
+    nameForm.reset();
+    playerName.setCustomValidity('');
+    document.getElementById('name-score').textContent = `Score: ${score.toLocaleString()}`;
+    document.getElementById('name-notice').textContent = rankingStorageNotice;
+    canvas.inert = true;
+    nameEntry.hidden = false;
+    // Keep focus in the initiating gesture so touch keyboards can open.
+    playerName.focus();
 }
 
 function quitGame() {
@@ -1718,10 +1760,23 @@ function quitGame() {
 }
 
 document.addEventListener('keydown', e => {
+    if (state === 'NAME_INPUT') {
+        if (e.isComposing || isComposingName || e.keyCode === 229) return;
+        if (e.key === 'Escape') { e.preventDefault(); closeNameEntry(); }
+        return;
+    }
+    if (e.isComposing) return;
     if (['ArrowLeft', 'ArrowRight', 'a', 'A', 'd', 'D'].includes(e.key)) {
         pressedKeys.add(e.key.toLowerCase());
         if (e.key.startsWith('Arrow')) e.preventDefault();
     }
+
+    if (e.key === ' ') {
+        e.preventDefault();
+        if (!e.repeat) suppressSpaceRepeat = state !== 'PLAYING';
+    }
+    // Movement remains held and shooting may repeat; state changes happen once.
+    if (e.repeat && (e.key !== ' ' || suppressSpaceRepeat || state !== 'PLAYING')) return;
 
     if (state === 'MENU') {
         if (e.key === 'Enter' || e.key === ' ') { ensureAudio(); startGame(); }
@@ -1742,24 +1797,16 @@ document.addEventListener('keydown', e => {
     if (state === 'RANKING') {
         if (e.key === 'Enter' || e.key === ' ' || e.key === 'Escape') { state = 'MENU'; return; }
     }
-    if (state === 'NAME_INPUT') {
-        if (e.key === 'Enter' && nameInput.length > 0) {
-            addRankingEntry(nameInput, score, level + 1);
-            state = 'RANKING';
-        } else if (e.key === 'Backspace') {
-            nameInput = nameInput.slice(0, -1);
-        } else if (e.key.length === 1 && nameInput.length < 10) {
-            nameInput += e.key;
-        }
-    }
 });
 
 document.addEventListener('keyup', (e) => {
     pressedKeys.delete(e.key.toLowerCase());
+    if (e.key === ' ') suppressSpaceRepeat = false;
 });
 
 function pauseForInterruption() {
     pressedKeys.clear();
+    suppressSpaceRepeat = false;
     fixedClock = { lastTimestamp: null, accumulatorMs: 0 };
     if (state === 'PLAYING') state = 'PAUSED';
 }
@@ -1931,9 +1978,10 @@ function update(stepMs = FIXED_STEP_MS) {
     // Paddle
     const keyboardDirection = Number(pressedKeys.has('arrowright') || pressedKeys.has('d'))
         - Number(pressedKeys.has('arrowleft') || pressedKeys.has('a'));
-    if (keyboardDirection !== 0) mouseX += keyboardDirection * PADDLE_KEYBOARD_SPEED;
-    paddle.x = clamp(mouseX, paddle.w / 2, W - paddle.w / 2);
     paddle.w = lerp(paddle.w, paddle.targetW, 0.12);
+    mouseX = clamp(mouseX, paddle.w / 2, W - paddle.w / 2);
+    mouseX = clamp(mouseX + keyboardDirection * PADDLE_KEYBOARD_SPEED, paddle.w / 2, W - paddle.w / 2);
+    paddle.x = mouseX;
 
     // Ball speed & mega size
     const speed = currentBallSpeed();
@@ -3368,24 +3416,6 @@ function renderGameOver() {
 
 function renderNameInput() {
     ctx.fillStyle = 'rgba(0,0,0,0.82)'; ctx.fillRect(0, 0, W, H);
-    neonText('ENTER YOUR NAME', W / 2, H * 0.28, 36, theme.text3, 16);
-
-    const iw = 320, ih = 52, ix = W / 2 - iw / 2, iy = H * 0.4;
-    ctx.strokeStyle = theme.accent; ctx.shadowColor = theme.accent; ctx.shadowBlur = 12;
-    ctx.lineWidth = 2; ctx.strokeRect(ix, iy, iw, ih);
-    ctx.shadowBlur = 0;
-
-    const cursor = Math.sin(frameCount * 0.1) > 0 ? '|' : '';
-    ctx.fillStyle = '#fff'; ctx.font = 'bold 30px sans-serif';
-    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-    ctx.fillText(nameInput + cursor, W / 2, iy + ih / 2);
-
-    neonText(`Score: ${score.toLocaleString()}`, W / 2, H * 0.6, 22, theme.text2, 8);
-    renderRankingStorageNotice(H * 0.65);
-    const blink = Math.sin(frameCount * 0.06) * 0.4 + 0.6;
-    ctx.globalAlpha = blink;
-    neonText('Press ENTER to confirm', W / 2, H * 0.7, 17, '#00ff88', 6);
-    ctx.globalAlpha = 1;
 }
 
 function renderRanking() {

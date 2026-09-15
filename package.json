@@ -6,10 +6,13 @@
   "scripts": {
     "check": "node --check game-rules.js && node --check three-renderer.js && node --check game.js",
     "test": "node --test tests/game-rules.test.js tests/browser-contracts.test.js",
-    "test:browser": "node --test tests/browser-smoke.test.js",
+    "test:browser": "node --test tests/browser-smoke.test.js tests/browser-gameplay.test.js",
     "verify": "npm run check && npm test"
   },
   "engines": {
     "node": ">=20"
+  },
+  "devDependencies": {
+    "playwright-core": "1.57.0"
   }
 }

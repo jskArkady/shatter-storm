@@ -88,11 +88,15 @@ Built with HTML5 Canvas, CSS, JavaScript, and a locally vendored Three.js runtim
 Node.js 20 or newer is only required for development checks; it is not required to play the game.
 
 ```sh
+npm ci
 npm run verify
+npx playwright-core install chromium --only-shell
 npm run test:browser
 ```
 
-The first command runs syntax checks and the deterministic rules/contract tests. The browser smoke test looks for an installed Chrome or Chromium executable and verifies the real `index.html` boot path.
+`verify` runs syntax checks and the deterministic rules/contract tests. Browser tests use Playwright only during development and cover the real `index.html` boot path, keyboard movement and pause controls, touch score entry, and WebGL fallbacks. The gameplay tests advance the clock through a test-only copy of the game; the shipped files expose no test controls.
+
+An existing Chrome or Chromium can also be used by setting `CHROME_BIN` to its executable path, without downloading a browser. Set `REQUIRE_BROWSER=1` to fail when no browser is installed (as CI does); otherwise the browser tests report a skip. On Linux, missing browser system libraries can be installed with `npx playwright-core install-deps chromium`.
 
 ## ⚙️ Rendering
 
@@ -118,6 +122,8 @@ Recent rendering optimizations keep brick destruction effects stable without cha
 ## 🏆 Ranking
 
 Top 10 scores are saved in `localStorage`. View rankings from the main menu. Each entry shows the date and time (hour:minute).
+
+After a qualifying score, enter up to 10 characters in the name field and select **Save score**, or select **Skip** to continue without saving. The field supports touch keyboards and input methods; Escape also skips registration.
 
 ---
 
