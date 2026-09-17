@@ -47,6 +47,30 @@ function installContextLossFallback(target) {
     });
 }
 
+function installDisplaySizing(target) {
+    // Cameras keep logical game coordinates; only the raster buffer follows the display.
+    let bufferWidth = 0;
+    let bufferHeight = 0;
+    const resize = () => {
+        const rect = target.canvas.getBoundingClientRect();
+        if (rect.width <= 0 || rect.height <= 0) return;
+        const ratio = Math.min(globalThis.devicePixelRatio || 1, 1.5);
+        const width = Math.max(1, Math.round(rect.width * ratio));
+        const height = Math.max(1, Math.round(rect.height * ratio));
+        if (width === bufferWidth && height === bufferHeight) return;
+        bufferWidth = width;
+        bufferHeight = height;
+        target.renderer.setSize(width, height, false);
+    };
+    target.renderer.setPixelRatio(1);
+    resize();
+    if (globalThis.ResizeObserver) {
+        target.resizeObserver = new ResizeObserver(resize);
+        target.resizeObserver.observe(target.canvas);
+    }
+    window.addEventListener('resize', resize);
+}
+
 function createLineMaterial(color, opacity = 0.22) {
     return new LineBasicMaterial({
         color,
@@ -1017,8 +1041,7 @@ class ShatterThreeBackgroundRenderer {
             return;
         }
 
-        this.renderer.setPixelRatio(Math.min(globalThis.devicePixelRatio || 1, 1.5));
-        this.renderer.setSize(width, height, false);
+        installDisplaySizing(this);
         this.renderer.setClearColor(0x000000, 0);
         installContextLossFallback(this);
 
@@ -1307,8 +1330,7 @@ class ShatterThreeGameplayRenderer {
             return;
         }
 
-        this.renderer.setPixelRatio(Math.min(globalThis.devicePixelRatio || 1, 1.5));
-        this.renderer.setSize(width, height, false);
+        installDisplaySizing(this);
         this.renderer.setClearColor(0x000000, 0);
         installContextLossFallback(this);
 
@@ -1546,8 +1568,7 @@ class ShatterThreeOverlayRenderer {
             return;
         }
 
-        this.renderer.setPixelRatio(Math.min(globalThis.devicePixelRatio || 1, 1.5));
-        this.renderer.setSize(width, height, false);
+        installDisplaySizing(this);
         this.renderer.setClearColor(0x000000, 0);
         installContextLossFallback(this);
 

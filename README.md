@@ -16,6 +16,8 @@ Open `index.html` in any modern browser. No server or build tools required.
 | ESC / P | Pause |
 | Q | Quit & save score |
 
+Menu buttons support Tab and Enter/Space, including world selection and rankings. Small screens use a scrollable menu with touch-sized controls. During play, the **Pause** button opens **Resume** and **Quit** controls.
+
 ### Rules
 
 - Break all bricks to clear the stage
@@ -96,6 +98,8 @@ npm run test:browser
 
 `verify` runs syntax checks and the deterministic rules/contract tests. Browser tests use Playwright only during development and cover the real `index.html` boot path, keyboard movement and pause controls, touch score entry, and WebGL fallbacks. The gameplay tests advance the clock through a test-only copy of the game; the shipped files expose no test controls.
 
+Browser regressions also cover score-save retry, keyboard world selection, mobile pause controls, reduced-motion combo impacts, ranking cache invalidation, and WebGL buffer resizing.
+
 An existing Chrome or Chromium can also be used by setting `CHROME_BIN` to its executable path, without downloading a browser. Set `REQUIRE_BROWSER=1` to fail when no browser is installed (as CI does); otherwise the browser tests report a skip. On Linux, missing browser system libraries can be installed with `npx playwright-core install-deps chromium`.
 
 ## ⚙️ Rendering
@@ -108,6 +112,8 @@ Recent rendering optimizations keep brick destruction effects stable without cha
 - Hit flashes are rendered as an overlay instead of forcing full frame brick restyling
 - Particle rendering avoids unnecessary canvas state saves for most particle styles
 - Ball trails scale down automatically when multi-ball counts get high
+- WebGL buffers follow the displayed canvas size with a capped pixel ratio; physics and input keep the same 1600 × 1200 game coordinates
+- Canvas fallback and menu screens skip unused Three.js brick and ball payload construction
 - Theme backgrounds now render through a stacked Three.js canvas while HUD and gameplay remain on the 2D canvas
 - Ball trails and particle bursts now hand off to the Three.js layer when WebGL is available, while the 2D path remains as the fallback
 - Brick hit shockwaves now render through the Three.js layer while the existing 2D brick flash remains in place as the topmost feedback pass
@@ -124,6 +130,8 @@ Recent rendering optimizations keep brick destruction effects stable without cha
 Top 10 scores are saved in `localStorage`. View rankings from the main menu. Each entry shows the date and time (hour:minute).
 
 After a qualifying score, enter up to 10 characters in the name field and select **Save score**, or select **Skip** to continue without saving. The field supports touch keyboards and input methods; Escape also skips registration.
+
+If saving fails, the form keeps the name and score so **Save score** can be retried. Rankings are cached between screen changes and refreshed on storage events instead of read on every frame.
 
 ---
 

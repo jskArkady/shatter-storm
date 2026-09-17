@@ -5,7 +5,7 @@ const { join, resolve } = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { launchBrowser, collectPageErrors } = require('./browser');
 
-async function createGamePage(t, { touch = false, webgl = false } = {}) {
+async function createGamePage(t, { touch = false, webgl = false, reducedMotion = 'reduce' } = {}) {
     const browser = await launchBrowser(t, webgl ? [] : ['--disable-webgl']);
     if (!browser) return null;
     const directory = mkdtempSync(join(tmpdir(), 'shatter-storm-gameplay-'));
@@ -22,10 +22,18 @@ globalThis.gameTest = {
     step(count = 1) { for (let i = 0; i < count; i++) update(); render(); },
     finishIntro() { update(STAGE_INTRO_DURATION_MS); render(); },
     loseBalls() { balls = []; update(); render(); },
+    hitBrickAtCombo(count) {
+        const brick = bricks.findLast(brick => brick.alive);
+        balls = [createBall(brick.x + brick.w / 2, brick.y + brick.h + BALL_R + 1, 0, currentBallSpeed())];
+        combo = count;
+        lastHitTime = gameplayTimeMs;
+        update(); render();
+    },
     snapshot() { return {
         state, paddle: { ...paddle }, mouseX, balls: balls.map(ball => ({ ...ball })),
         lives, score, bulletsLeft, effects: { ...effects }, renderFlags: { ...renderFlags },
         startButton: startButton && { ...startButton }, ranking: loadRanking(),
+        themeKey: currentThemeKey, combo, shake: { ...shake }, depthPulse,
     }; },
 };
 render();
@@ -35,7 +43,7 @@ render();
         viewport: touch ? { width: 390, height: 844 } : { width: 1000, height: 800 },
         hasTouch: touch,
         isMobile: touch,
-        reducedMotion: 'reduce',
+        reducedMotion,
     });
     collectPageErrors(page, t);
     await page.addInitScript(() => { window.requestAnimationFrame = () => 0; });
@@ -49,10 +57,7 @@ const step = (page, count = 1) => page.evaluate(n => gameTest.step(n), count);
 
 async function startGame(page, touch = false) {
     if (touch) {
-        const { startButton: button } = await snapshot(page);
-        const rect = await page.locator('#game').boundingBox();
-        await page.touchscreen.tap(rect.x + (button.x + button.w / 2) * rect.width / 1600,
-            rect.y + (button.y + button.h / 2) * rect.height / 1200);
+        await page.getByRole('button', { name: 'Start game', exact: true }).tap();
     } else {
         await page.keyboard.press('Enter');
     }

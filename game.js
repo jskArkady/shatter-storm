@@ -305,6 +305,9 @@ function setTheme(key) {
     theme = THEMES[currentThemeKey];
     document.documentElement.style.setProperty('--theme-bg1', theme.bg1);
     document.documentElement.style.setProperty('--theme-bg2', theme.bg2);
+    for (const button of document.querySelectorAll('[data-theme]')) {
+        button.setAttribute('aria-pressed', String(button.dataset.theme === currentThemeKey));
+    }
     if (bricks.length > 0) {
         rebuildBrickLayer();
         if (state === 'STAGE_INTRO') stageIntroBrickSnapshot = buildStageIntroSnapshot();
@@ -411,6 +414,13 @@ const nameEntry = document.getElementById('name-entry');
 const nameForm = document.getElementById('name-form');
 const playerName = document.getElementById('player-name');
 const skipName = document.getElementById('skip-name');
+const menuControls = document.getElementById('menu-controls');
+const pauseControls = document.getElementById('pause-controls');
+const pauseGameButton = document.getElementById('pause-game');
+const startGameButton = document.getElementById('start-game');
+const rankingMenuButton = document.getElementById('show-ranking');
+const resumeGameButton = document.getElementById('resume-game');
+const quitGameButton = document.getElementById('quit-game');
 const ctx = canvas.getContext('2d');
 canvas.width = W;
 canvas.height = H;
@@ -1487,6 +1497,7 @@ function brickColor(br) {
 // RANKING SYSTEM
 // ═══════════════════════════════════════════════════════════════
 let rankingStorageNotice = '';
+let rankingCache = null;
 
 function setRankingStorageNotice(error) {
     if (error === 'invalid_data') rankingStorageNotice = 'Invalid ranking entries were ignored.';
@@ -1503,19 +1514,23 @@ function getRankingStorage() {
 }
 
 function loadRanking() {
+    if (rankingCache !== null) return rankingCache;
     const { ranking, error } = loadRankingStore(getRankingStorage(), RANKING_KEY);
     setRankingStorageNotice(error);
-    return trimRankingEntries(ranking, MAX_RANKING);
+    rankingCache = trimRankingEntries(ranking, MAX_RANKING);
+    return rankingCache;
 }
 function saveRanking(ranking) {
-    const { error } = saveRankingStore(getRankingStorage(), RANKING_KEY, ranking);
+    const { ok, error } = saveRankingStore(getRankingStorage(), RANKING_KEY, ranking);
     setRankingStorageNotice(error);
+    if (ok) rankingCache = ranking;
+    return ok;
 }
 function addRankingEntry(name, sc, lvl) {
-    const ranking = loadRanking();
+    const ranking = [...loadRanking()];
     ranking.push({ name, score: sc, level: lvl, date: new Date().toLocaleString('ko-KR', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) });
     const nextRanking = trimRankingEntries(ranking, MAX_RANKING);
-    saveRanking(nextRanking); return nextRanking;
+    return saveRanking(nextRanking);
 }
 function isHighScore(sc) {
     const r = loadRanking();
@@ -1670,12 +1685,76 @@ function loadLevel(idx) {
 const pressedKeys = new Set();
 let suppressSpaceRepeat = false;
 let isComposingName = false;
+let displayedUiState = null;
+let menuControlsPositioned = false;
+const nativeThemeButtons = new Map();
+
+for (const key of THEME_ORDER) {
+    const button = document.createElement('button');
+    const world = THEMES[key];
+    button.type = 'button';
+    button.dataset.theme = key;
+    button.textContent = world.name;
+    button.title = world.menuHint;
+    button.style.setProperty('--control-bg', world.bg2);
+    button.style.setProperty('--control-accent', world.accent);
+    button.addEventListener('click', () => setTheme(key));
+    button.addEventListener('pointermove', updatePointerPosition);
+    document.getElementById('theme-controls').append(button);
+    nativeThemeButtons.set(key, button);
+}
+
+function positionControl(element, rect) {
+    element.style.setProperty('--control-left', `${rect.x / W * 100}%`);
+    element.style.setProperty('--control-top', `${rect.y / H * 100}%`);
+    element.style.setProperty('--control-width', `${rect.w / W * 100}%`);
+    element.style.setProperty('--control-height', `${rect.h / H * 100}%`);
+}
+
+function syncUiControls() {
+    if (displayedUiState === state) return;
+    const previousState = displayedUiState;
+    displayedUiState = state;
+    menuControls.hidden = state !== 'MENU';
+    pauseControls.hidden = state !== 'PAUSED';
+    pauseGameButton.hidden = state !== 'PLAYING';
+    canvas.inert = ['MENU', 'PAUSED', 'NAME_INPUT'].includes(state);
+    if (state === 'MENU' || state === 'RANKING') {
+        rankingCache = null;
+        loadRanking();
+        document.getElementById('menu-notice').textContent = rankingStorageNotice;
+    }
+    if (state === 'MENU') startGameButton.focus({ preventScroll: true });
+    else if (state === 'PAUSED') {
+        pressedKeys.clear();
+        resumeGameButton.focus({ preventScroll: true });
+    } else if (state !== 'NAME_INPUT' && previousState !== null) {
+        canvas.focus({ preventScroll: true });
+    }
+}
+
+startGameButton.addEventListener('click', () => { ensureAudio(); startGame(); });
+rankingMenuButton.addEventListener('click', () => { state = 'RANKING'; syncUiControls(); });
+pauseGameButton.addEventListener('click', () => { state = 'PAUSED'; syncUiControls(); });
+resumeGameButton.addEventListener('click', () => { state = 'PLAYING'; syncUiControls(); });
+quitGameButton.addEventListener('click', () => { quitGame(); syncUiControls(); });
+for (const button of [startGameButton, rankingMenuButton, resumeGameButton, quitGameButton]) {
+    button.addEventListener('pointermove', updatePointerPosition);
+}
+window.addEventListener('storage', event => {
+    if (event.key === RANKING_KEY || event.key === null) {
+        rankingCache = null;
+        loadRanking();
+        document.getElementById('menu-notice').textContent = rankingStorageNotice;
+    }
+});
 
 function closeNameEntry() {
     nameEntry.hidden = true;
     canvas.inert = false;
     pressedKeys.clear();
     state = 'RANKING';
+    syncUiControls();
     canvas.focus({ preventScroll: true });
 }
 
@@ -1688,7 +1767,10 @@ nameForm.addEventListener('submit', (event) => {
         playerName.reportValidity();
         return;
     }
-    addRankingEntry(name, score, level + 1);
+    if (!addRankingEntry(name, score, level + 1)) {
+        document.getElementById('name-notice').textContent = 'Score could not be saved. Your name and score are kept here. Try Save score again, or choose Skip.';
+        return;
+    }
     closeNameEntry();
 });
 playerName.addEventListener('input', () => playerName.setCustomValidity(''));
@@ -1716,16 +1798,7 @@ canvas.addEventListener('click', (e) => {
     updatePointerPosition(e);
     canvas.focus({ preventScroll: true });
 
-    if (state === 'MENU') {
-        for (const btn of themeButtons) {
-            if (hitTest(btn)) { setTheme(btn.key); return; }
-        }
-        if (startButton && hitTest(startButton)) { startGame(); return; }
-        if (rankingButton && hitTest(rankingButton)) { state = 'RANKING'; return; }
-    } else if (state === 'PAUSED') {
-        if (pauseButtons.resume && hitTest(pauseButtons.resume)) { state = 'PLAYING'; }
-        else if (pauseButtons.quit && hitTest(pauseButtons.quit)) { quitGame(); }
-    } else if (state === 'PLAYING') {
+    if (state === 'PLAYING') {
         fireBullet();
     } else if (state === 'GAME_OVER') {
         proceedFromGameOver();
@@ -1733,11 +1806,6 @@ canvas.addEventListener('click', (e) => {
         state = 'MENU';
     }
 });
-
-function hitTest(btn) {
-    return mouseX >= btn.x && mouseX <= btn.x + btn.w &&
-           mouseY >= btn.y && mouseY <= btn.y + btn.h;
-}
 
 function proceedFromGameOver() {
     if (!isHighScore(score)) { state = 'RANKING'; return; }
@@ -1750,6 +1818,7 @@ function proceedFromGameOver() {
     document.getElementById('name-notice').textContent = rankingStorageNotice;
     canvas.inert = true;
     nameEntry.hidden = false;
+    syncUiControls();
     // Keep focus in the initiating gesture so touch keyboards can open.
     playerName.focus();
 }
@@ -1757,6 +1826,7 @@ function proceedFromGameOver() {
 function quitGame() {
     playSound('gameOver');
     state = 'GAME_OVER';
+    syncUiControls();
 }
 
 document.addEventListener('keydown', e => {
@@ -1766,7 +1836,13 @@ document.addEventListener('keydown', e => {
         return;
     }
     if (e.isComposing) return;
-    if (['ArrowLeft', 'ArrowRight', 'a', 'A', 'd', 'D'].includes(e.key)) {
+    // Enter and Space activate native buttons without also issuing game commands.
+    if (e.target.closest?.('button') && (e.key === 'Enter' || e.key === ' ')
+        && !(e.target === resumeGameButton && e.key === ' ')) {
+        if (e.repeat) e.preventDefault();
+        return;
+    }
+    if (state === 'PLAYING' && ['ArrowLeft', 'ArrowRight', 'a', 'A', 'd', 'D'].includes(e.key)) {
         pressedKeys.add(e.key.toLowerCase());
         if (e.key.startsWith('Arrow')) e.preventDefault();
     }
@@ -1783,12 +1859,12 @@ document.addEventListener('keydown', e => {
         return;
     }
     if (state === 'PLAYING') {
-        if (e.key === 'Escape' || e.key === 'p' || e.key === 'P') { state = 'PAUSED'; return; }
+        if (e.key === 'Escape' || e.key === 'p' || e.key === 'P') { state = 'PAUSED'; syncUiControls(); return; }
         if (e.key === 'q' || e.key === 'Q') { quitGame(); return; }
         if (e.key === ' ') { e.preventDefault(); fireBullet(); return; }
     }
     if (state === 'PAUSED') {
-        if (e.key === 'Escape' || e.key === 'p' || e.key === 'P' || e.key === ' ') { state = 'PLAYING'; return; }
+        if (e.key === 'Escape' || e.key === 'p' || e.key === 'P' || e.key === ' ') { state = 'PLAYING'; syncUiControls(); return; }
         if (e.key === 'q' || e.key === 'Q') { quitGame(); return; }
     }
     if (state === 'GAME_OVER') {
@@ -1911,6 +1987,7 @@ function startGame() {
     shake = { x: 0, y: 0, intensity: 0, kickX: 0, kickY: 0 };
     state = 'STAGE_INTRO'; stageTimerMs = STAGE_INTRO_DURATION_MS;
     loadLevel(0);
+    syncUiControls();
 }
 function nextLevel() {
     level++;
@@ -2075,7 +2152,7 @@ function update(stepMs = FIXED_STEP_MS) {
                 score += pts;
                 addFloatingText(br.x + br.w / 2, br.y + br.h / 2, `+${pts}`, theme.text3);
 
-                if (combo >= 5) shake.intensity = Math.max(shake.intensity, Math.min(combo * 0.25, 6));
+                if (!prefersReducedMotion && combo >= 5) shake.intensity = Math.max(shake.intensity, Math.min(combo * 0.25, 6));
 
                 const destroyed = br.hp <= 0;
                 applyBrickHitFeedback(br, { nx: hit.nx, ny: hit.ny, destroyed });
@@ -3347,6 +3424,13 @@ function renderMenuScreen() {
         renderThemeCard(button);
     });
 
+    if (!menuControlsPositioned) {
+        positionControl(startGameButton, startButton);
+        positionControl(rankingMenuButton, rankingButton);
+        for (const button of themeButtons) positionControl(nativeThemeButtons.get(button.key), button);
+        menuControlsPositioned = true;
+    }
+
     // Dedication
     ctx.fillStyle = 'rgba(255,255,255,0.18)'; ctx.font = 'italic 11px sans-serif';
     ctx.textAlign = 'right'; ctx.textBaseline = 'bottom';
@@ -3372,6 +3456,8 @@ function renderPausedScreen() {
     // Quit button
     const qbY = rbY + rbH + 16;
     pauseButtons.quit = { x: rbX, y: qbY, w: rbW, h: rbH };
+    positionControl(resumeGameButton, pauseButtons.resume);
+    positionControl(quitGameButton, pauseButtons.quit);
     const hoverQ = mouseX >= rbX && mouseX <= rbX + rbW && mouseY >= qbY && mouseY <= qbY + rbH;
     ctx.fillStyle = hoverQ ? 'rgba(255,80,80,0.15)' : 'rgba(255,255,255,0.04)';
     ctx.strokeStyle = '#ff4466'; ctx.lineWidth = 1.5;
@@ -3525,13 +3611,13 @@ function getRenderSnapshot() {
         particles,
         impactBursts,
     });
-    const activeBrickBodies = collectActiveBrickBodies(bricks).map((brick) => ({
+    const activeBrickBodies = gameplayRendererReady ? collectActiveBrickBodies(bricks).map((brick) => ({
         ...brick,
         color: brickColor(brick),
         lightAlpha: brick.lightAlpha * gameplayTuning.lightAlpha,
         lightScale: brick.lightScale + gameplayTuning.lightScale,
-    }));
-    const activeBallBodies = collectActiveBallBodies(balls, {
+    })) : [];
+    const activeBallBodies = gameplayRendererReady ? collectActiveBallBodies(balls, {
         ballRadius: BALL_R,
         megaScale: MEGA_BALL_SCALE,
         themeColors: {
@@ -3540,7 +3626,7 @@ function getRenderSnapshot() {
             megaBall: theme.megaBall,
         },
         effects,
-    });
+    }) : [];
     const gameplayBridge = resolveThreeGameplayBridge({
         rendererReady: gameplayRendererReady,
         brickBodies: activeBrickBodies,
@@ -3599,6 +3685,7 @@ function getRenderSnapshot() {
 }
 
 function render() {
+    syncUiControls();
     const showCursor = state !== 'PLAYING' && state !== 'STAGE_INTRO' && state !== 'STAGE_CLEAR';
     setUiCursorVisible(showCursor);
     const snapshot = getRenderSnapshot();
