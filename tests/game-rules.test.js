@@ -723,3 +723,50 @@ test('game.js no longer keeps removed theme background and overlay branches', ()
     assert.equal(gameSource.includes("case 'vignette':"), false);
     assert.equal(gameSource.includes("case 'mist':"), false);
 });
+
+test('seeded gameplay reproduces streams and endless patterns keep open space', () => {
+    const { createSeededRandom, generateEndlessRows } = require('../game-rules');
+    const a = createSeededRandom(42), b = createSeededRandom(42);
+    assert.deepEqual(Array.from({ length: 100 }, a), Array.from({ length: 100 }, b));
+    const patterns = [];
+    for (let stage = 10; stage < 40; stage++) {
+        const rows = generateEndlessRows(stage, createSeededRandom(42));
+        assert.equal(rows.length, 39);
+        assert.ok(rows.every(row => row.length === 38));
+        assert.ok(rows.flat().every(hp => hp >= 0 && hp <= Math.min(3 + Math.floor((stage - 10) / 3), 8)));
+        const count = rows.flat().filter(Boolean).length;
+        assert.ok(count > 200 && count < 39 * 38 * 0.85);
+        if (stage < 13) patterns.push(rows.map(row => row.map(Boolean)));
+    }
+    assert.notDeepEqual(patterns[0], patterns[1]);
+    assert.notDeepEqual(patterns[1], patterns[2]);
+    assert.notDeepEqual(patterns[0], patterns[2]);
+});
+
+test('cleanup ammo only replenishes a stalled final group and never removes ammo', () => {
+    const { getCleanupAmmo } = require('../game-rules');
+    assert.equal(getCleanupAmmo({ remaining: 5, idleMs: 8000, bullets: 1 }), 2);
+    for (const args of [
+        { remaining: 6, idleMs: 9000, bullets: 0 },
+        { remaining: 0, idleMs: 9000, bullets: 0 },
+        { remaining: 1, idleMs: 7999, bullets: 0 },
+        { remaining: 1, idleMs: 9000, bullets: 10 },
+    ]) assert.equal(getCleanupAmmo(args), 0);
+});
+
+test('corner reflection preserves speed and inside collisions fully separate balls', () => {
+    const { ballRectCollision, reflectBall } = require('../game-rules');
+    const rect = { x: 10, y: 10, w: 30, h: 16 };
+    const ball = { x: 8, y: 8, r: 4, vx: 3, vy: 3 };
+    const hit = ballRectCollision(ball, rect);
+    reflectBall(ball, hit.nx, hit.ny);
+    assert.ok(ball.vx < 0 && ball.vy < 0);
+    assert.ok(Math.abs(Math.hypot(ball.vx, ball.vy) - Math.sqrt(18)) < 1e-10);
+    const inside = { x: 20, y: 12, r: 7 };
+    const exit = ballRectCollision(inside, rect);
+    inside.x += exit.nx * exit.overlap;
+    inside.y += exit.ny * exit.overlap;
+    assert.equal(ballRectCollision(inside, rect), null);
+    assert.equal(ballRectCollision({ x: 5, y: 18, r: 3 }, rect), null);
+    assert.ok(ballRectCollision({ x: 5, y: 18, r: 3, megaR: 9 }, rect));
+});

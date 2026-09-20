@@ -3,6 +3,46 @@
     --theme-bg2: #140a30;
 }
 
+#upgrade-controls {
+    position: fixed;
+    inset: 0;
+    z-index: 6;
+    display: flex;
+    overflow: auto;
+    padding: 16px;
+    background: rgba(0, 0, 0, 0.85);
+    color: #fff;
+}
+
+#upgrade-controls[hidden] { display: none; }
+.upgrade-panel {
+    width: 100%;
+    max-width: 480px;
+    margin: auto;
+    padding: 24px;
+    border: 1px solid #8eeaff;
+    border-radius: 12px;
+    background: var(--theme-bg1);
+}
+.upgrade-panel p { margin: 12px 0; line-height: 1.5; }
+.upgrade-panel button {
+    display: block;
+    width: 100%;
+    min-height: 64px;
+    margin-top: 12px;
+    padding: 12px;
+    border: 1px solid #8eeaff;
+    border-radius: 8px;
+    background: #161b30;
+    color: #fff;
+    font: inherit;
+    text-align: left;
+    cursor: pointer;
+    touch-action: manipulation;
+}
+.upgrade-panel button span { display: block; margin-top: 4px; }
+.upgrade-panel button:focus-visible { outline: 3px solid #fff; outline-offset: 3px; }
+
 * {
     margin: 0;
     padding: 0;

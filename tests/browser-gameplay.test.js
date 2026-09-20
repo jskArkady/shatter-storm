@@ -316,3 +316,117 @@ for (const webgl of [false, true]) {
         }), true, 'The Canvas fallback must produce visible pixels');
     });
 }
+
+for (const touch of [false, true]) {
+    test(`stage upgrades wait for ${touch ? 'touch' : 'keyboard'} choice and stack for one run`, { timeout: 60000 }, async t => {
+        const page = await createGamePage(t, { touch });
+        if (!page) return;
+        await startGame(page, touch);
+        for (const choice of ['ammo', 'fire', 'multi', 'ammo']) {
+            await page.evaluate(() => { gameTest.clearStage(); gameTest.finishClear(); });
+            assert.equal((await snapshot(page)).state, 'UPGRADE');
+            await step(page, 600);
+            assert.equal((await snapshot(page)).state, 'UPGRADE');
+            const button = page.locator(`[data-upgrade="${choice}"]`);
+            if (touch) {
+                const box = await button.boundingBox();
+                assert.ok(box.height >= 44 && box.x >= 0 && box.x + box.width <= 390);
+                await button.tap();
+            } else {
+                await button.focus();
+                await page.keyboard.press('Enter');
+            }
+            assert.equal((await snapshot(page)).state, 'STAGE_INTRO');
+            await page.evaluate(() => gameTest.finishIntro());
+        }
+        let result = await snapshot(page);
+        assert.deepEqual(result.upgrades, { ammo: 2, fire: 1, multi: 1 });
+        assert.equal(result.bulletsLeft, 16);
+        await page.evaluate(() => { gameTest.grantItem('FIRE_BALL'); gameTest.grantItem('MULTI_BALL'); });
+        result = await snapshot(page);
+        assert.equal(result.effects.fireBall, 12000);
+        assert.equal(result.balls.length, 19);
+        await page.evaluate(() => gameTest.restart());
+        assert.deepEqual((await snapshot(page)).upgrades, { ammo: 0, fire: 0, multi: 0 });
+    });
+}
+
+test('cleanup support respects pause and waits between ammo refills', { timeout: 60000 }, async t => {
+    const page = await createGamePage(t);
+    if (!page) return;
+    await startGame(page);
+    await page.evaluate(() => { gameTest.setupScenario({ idle: 7900 }); gameTest.parkBall(); });
+    await page.keyboard.press('p');
+    await step(page, 600);
+    assert.equal((await snapshot(page)).bulletsLeft, 0);
+    await page.keyboard.press('p');
+    await step(page, 7);
+    assert.equal((await snapshot(page)).bulletsLeft, 3);
+    await page.evaluate(() => gameTest.setAmmo(0));
+    await step(page, 1);
+    assert.equal((await snapshot(page)).bulletsLeft, 0);
+});
+
+test('piercing contact hits once and ball versus bullet scoring stays distinct', { timeout: 60000 }, async t => {
+    const page = await createGamePage(t);
+    if (!page) return;
+    await startGame(page);
+    await page.evaluate(() => gameTest.setupScenario({ hp: 4, fire: true }));
+    await step(page, 4);
+    let result = await snapshot(page);
+    assert.deepEqual(result.brickHp, [3]);
+    assert.equal(result.score, 104);
+    assert.equal(result.combo, 1);
+    assert.ok(result.balls[0].vy < 0);
+    await step(page, 4);
+    await page.evaluate(() => gameTest.reverseBall());
+    await step(page, 3);
+    assert.deepEqual((await snapshot(page)).brickHp, [2], 're-entering a brick can damage it again');
+    await page.evaluate(() => { gameTest.setupScenario({ hp: 2 }); gameTest.parkBall(); gameTest.shootAtBrick(); });
+    await step(page);
+    result = await snapshot(page);
+    assert.equal(result.score, 0);
+    assert.deepEqual(result.brickHp, [1]);
+    await page.evaluate(() => gameTest.shootAtBrick());
+    await step(page);
+    result = await snapshot(page);
+    assert.equal(result.score, 25);
+    assert.equal(result.combo, 0);
+    assert.equal(result.state, 'STAGE_CLEAR');
+});
+
+test('item effects expire, wide paddle resets, and multiball remains capped', { timeout: 60000 }, async t => {
+    const page = await createGamePage(t);
+    if (!page) return;
+    await startGame(page);
+    await page.evaluate(() => {
+        gameTest.setupScenario();
+        gameTest.grantItem('WIDE_PADDLE'); gameTest.grantItem('FIRE_BALL'); gameTest.grantItem('MEGA_BALL');
+        for (let i = 0; i < 25; i++) gameTest.grantItem('MULTI_BALL');
+    });
+    assert.equal((await snapshot(page)).balls.length, 300);
+    await page.evaluate(() => gameTest.parkBall());
+    // Keep the ball away from the bricks and paddle while timers advance normally.
+    for (let i = 0; i < 11; i++) {
+        await page.evaluate(() => gameTest.parkBall());
+        await step(page, 60);
+    }
+    const result = await snapshot(page);
+    assert.deepEqual(result.effects, { widePaddle: 0, fireBall: 0, megaBall: 0 });
+    assert.equal(result.paddle.targetW, 160);
+});
+
+test('canvas brick updates coalesce until render and visual randomness cannot alter a seeded run', { timeout: 60000 }, async t => {
+    const page = await createGamePage(t, { seed: 42 });
+    if (!page) return;
+    await startGame(page);
+    await page.evaluate(() => gameTest.setupScenario({ hp: 8 }));
+    assert.equal(await page.evaluate(() => gameTest.countRebuilds('hits')), 1);
+    assert.equal(await page.evaluate(() => gameTest.countRebuilds('none')), 0);
+    await page.evaluate(() => gameTest.restart());
+    const first = await page.evaluate(() => gameTest.randomScenario());
+    await page.evaluate(() => { gameTest.restart(); gameTest.visualNoise(); });
+    const second = await page.evaluate(() => gameTest.randomScenario());
+    assert.deepEqual(second, first);
+    assert.equal((await snapshot(page)).runSeed, 42);
+});

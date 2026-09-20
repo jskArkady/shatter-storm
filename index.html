@@ -37,6 +37,16 @@
             <button id="quit-game" type="button">Quit</button>
         </nav>
     </div>
+    <section id="upgrade-controls" role="dialog" aria-modal="true" aria-labelledby="upgrade-title" hidden>
+        <div class="upgrade-panel">
+            <h1 id="upgrade-title">Choose your upgrade</h1>
+            <p id="upgrade-summary"></p>
+            <p>Choose one. Upgrades stack until this run ends.</p>
+            <button type="button" data-upgrade="ammo"><strong>Extra ammo</strong><span>+3 shots at the start of every next stage</span></button>
+            <button type="button" data-upgrade="fire"><strong>Longer fire</strong><span>+2 seconds to every fire ball pickup</span></button>
+            <button type="button" data-upgrade="multi"><strong>More balls</strong><span>+3 balls per multi ball pickup (300 total max)</span></button>
+        </div>
+    </section>
     <section id="name-entry" role="dialog" aria-modal="true" aria-labelledby="name-title" hidden>
         <form id="name-form">
             <h1 id="name-title">Enter your name</h1>

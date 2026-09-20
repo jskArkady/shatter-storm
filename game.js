@@ -325,6 +325,7 @@ const ShatterLogic = globalThis.ShatterLogic;
 if (!ShatterLogic) throw new Error('ShatterLogic failed to load');
 
 const {
+    createSeededRandom, generateEndlessRows, getCleanupAmmo, ballRectCollision, reflectBall,
     advanceFixedStepClock,
     advanceImpactBursts,
     advanceImpactSlices,
@@ -1541,6 +1542,13 @@ function isHighScore(sc) {
 // GAME STATE
 // ═══════════════════════════════════════════════════════════════
 let state = 'MENU';
+let runSeed = 0;
+let gameplayRandom = createSeededRandom(runSeed);
+let upgrades = { ammo: 0, fire: 0, multi: 0 };
+let lastDestructionTime = 0;
+let brickLayerDirty = true;
+const upgradeControls = document.getElementById('upgrade-controls');
+
 let score = 0, lives = 0, level = 0;
 let combo = 0, lastHitTime = 0, maxCombo = 0;
 let balls = [], bricks = [], items = [], bullets = [];
@@ -1567,7 +1575,7 @@ let fixedClock = { lastTimestamp: null, accumulatorMs: 0 };
 // ═══════════════════════════════════════════════════════════════
 function getLevelDef(idx) {
     const raw = idx < LEVELS.length ? LEVELS[idx] : generateEndlessLevel(idx);
-    return { speed: raw.speed, rows: densifyStageRows(raw.rows, idx) };
+    return { speed: raw.speed, rows: idx < LEVELS.length ? densifyStageRows(raw.rows, idx) : raw.rows };
 }
 
 function getLevelSpeed(idx) {
@@ -1580,13 +1588,15 @@ function currentBallSpeed() {
 }
 
 function createBall(x, y, angle, speed) {
+    angle ??= gameplayRandom() * 0.6 - 0.3;
     return {
         x: x ?? W / 2,
         y: y ?? PADDLE_Y - BALL_R - 2,
-        vx: Math.sin(angle ?? rand(-0.3, 0.3)) * (speed ?? currentBallSpeed()),
-        vy: -Math.cos(angle ?? rand(-0.3, 0.3)) * (speed ?? currentBallSpeed()),
+        vx: Math.sin(angle) * (speed ?? currentBallSpeed()),
+        vy: -Math.cos(angle) * (speed ?? currentBallSpeed()),
         r: BALL_R,
         trail: [],
+        fireContacts: new Set(),
     };
 }
 
@@ -1599,8 +1609,7 @@ function spawnInitialBall() {
 // ═══════════════════════════════════════════════════════════════
 function generateEndlessLevel(stageIdx) {
     const base = LEVELS[LEVELS.length - 1];
-    const maxHp = Math.min(3 + Math.floor((stageIdx - 10) / 3), 8);
-    const rows = base.rows.map(row => row.map(v => v > 0 ? randInt(1, maxHp) : 0));
+    const rows = generateEndlessRows(stageIdx, gameplayRandom);
     return { speed: base.speed + (stageIdx - 10) * 0.03, rows };
 }
 
@@ -1618,8 +1627,8 @@ function ensureBrickLayerCanvas() {
 }
 
 function rebuildBrickLayer() {
-    if (threeGameplayRenderer && threeGameplayRenderer.isReady()) return;
     ensureBrickLayerCanvas();
+    brickLayerDirty = false;
     brickLayerCtx.clearRect(0, 0, W, H);
     for (const br of bricks) {
         if (!br.alive) continue;
@@ -1628,9 +1637,7 @@ function rebuildBrickLayer() {
 }
 
 function syncBrickLayerBrick(br) {
-    if (!br) return;
-    if (threeGameplayRenderer && threeGameplayRenderer.isReady()) return;
-    rebuildBrickLayer();
+    if (br) brickLayerDirty = true;
 }
 
 function buildStageIntroSnapshot() {
@@ -1666,7 +1673,8 @@ function loadLevel(idx) {
     bullets = [];
     impactBursts = [];
     impactSlices = [];
-    bulletsLeft = getStageBulletCapacity(idx, BULLETS_PER_STAGE);
+    bulletsLeft = getStageBulletCapacity(idx, BULLETS_PER_STAGE) + upgrades.ammo * 3;
+    lastDestructionTime = gameplayTimeMs;
     effects = { widePaddle: 0, fireBall: 0, megaBall: 0 };
     paddle.w = PADDLE_BASE_W;
     paddle.targetW = PADDLE_BASE_W;
@@ -1718,19 +1726,33 @@ function syncUiControls() {
     menuControls.hidden = state !== 'MENU';
     pauseControls.hidden = state !== 'PAUSED';
     pauseGameButton.hidden = state !== 'PLAYING';
-    canvas.inert = ['MENU', 'PAUSED', 'NAME_INPUT'].includes(state);
+    upgradeControls.hidden = state !== 'UPGRADE';
+    canvas.inert = ['MENU', 'PAUSED', 'NAME_INPUT', 'UPGRADE'].includes(state);
     if (state === 'MENU' || state === 'RANKING') {
         rankingCache = null;
         loadRanking();
         document.getElementById('menu-notice').textContent = rankingStorageNotice;
     }
-    if (state === 'MENU') startGameButton.focus({ preventScroll: true });
+    if (state === 'UPGRADE') {
+        pressedKeys.clear();
+        document.getElementById('upgrade-summary').textContent = `Stage ${level + 1} cleared · Your bonuses: +${upgrades.ammo * 3} ammo, +${upgrades.fire * 2}s fire, +${upgrades.multi * 3} multi balls`;
+        upgradeControls.querySelector('button').focus({ preventScroll: true });
+    } else if (state === 'MENU') startGameButton.focus({ preventScroll: true });
     else if (state === 'PAUSED') {
         pressedKeys.clear();
         resumeGameButton.focus({ preventScroll: true });
     } else if (state !== 'NAME_INPUT' && previousState !== null) {
         canvas.focus({ preventScroll: true });
     }
+}
+
+for (const button of upgradeControls.querySelectorAll('[data-upgrade]')) {
+    button.addEventListener('click', () => {
+        if (state !== 'UPGRADE') return;
+        upgrades[button.dataset.upgrade]++;
+        nextLevel();
+        syncUiControls();
+    });
 }
 
 startGameButton.addEventListener('click', () => { ensureAudio(); startGame(); });
@@ -1830,6 +1852,13 @@ function quitGame() {
 }
 
 document.addEventListener('keydown', e => {
+    if (state === 'UPGRADE' && e.key === 'Tab') {
+        const buttons = [...upgradeControls.querySelectorAll('button')];
+        const index = buttons.indexOf(document.activeElement);
+        e.preventDefault();
+        buttons[(index + (e.shiftKey ? -1 : 1) + buttons.length) % buttons.length].focus();
+        return;
+    }
     if (state === 'NAME_INPUT') {
         if (e.isComposing || isComposingName || e.keyCode === 229) return;
         if (e.key === 'Escape') { e.preventDefault(); closeNameEntry(); }
@@ -1894,38 +1923,11 @@ document.addEventListener('visibilitychange', () => {
 window.addEventListener('blur', pauseForInterruption);
 
 // ═══════════════════════════════════════════════════════════════
-// COLLISION DETECTION
-// ═══════════════════════════════════════════════════════════════
-function ballRectCollision(ball, rect) {
-    const cx = clamp(ball.x, rect.x, rect.x + rect.w);
-    const cy = clamp(ball.y, rect.y, rect.y + rect.h);
-    let dx = ball.x - cx, dy = ball.y - cy;
-    const d = Math.sqrt(dx * dx + dy * dy);
-    const effectiveR = ball.megaR || ball.r;
-    if (d >= effectiveR) return null;
-    if (d === 0) {
-        const l = ball.x - rect.x, r2 = rect.x + rect.w - ball.x;
-        const t = ball.y - rect.y, b = rect.y + rect.h - ball.y;
-        const m = Math.min(l, r2, t, b);
-        if (m === t) { dx = 0; dy = -1; } else if (m === b) { dx = 0; dy = 1; }
-        else if (m === l) { dx = -1; dy = 0; } else { dx = 1; dy = 0; }
-        return { nx: dx, ny: dy, overlap: effectiveR };
-    }
-    return { nx: dx / d, ny: dy / d, overlap: effectiveR - d };
-}
-
-function reflectBall(ball, nx, ny) {
-    const dot = ball.vx * nx + ball.vy * ny;
-    ball.vx -= 2 * dot * nx;
-    ball.vy -= 2 * dot * ny;
-}
-
-// ═══════════════════════════════════════════════════════════════
 // ITEM EFFECTS
 // ═══════════════════════════════════════════════════════════════
 function tryDropItem(x, y) {
-    if (Math.random() > ITEM_DROP_CHANCE) return;
-    let r = Math.random() * TOTAL_ITEM_WEIGHT, acc = 0;
+    if (gameplayRandom() > ITEM_DROP_CHANCE) return;
+    let r = gameplayRandom() * TOTAL_ITEM_WEIGHT, acc = 0;
     for (const type of ITEM_TYPES) {
         acc += type.weight;
         if (r < acc) {
@@ -1951,8 +1953,8 @@ function applyItem(item) {
         case 'MULTI_BALL': {
             playSound('multiBall');
             shake.intensity = 6;
-            const src = pickMultiBallSource(balls, { x: W / 2, y: H / 2 });
-            const count = Math.min(MULTI_BALL_COUNT, MAX_BALLS - balls.length);
+            const src = pickMultiBallSource(balls, { x: W / 2, y: H / 2 }, gameplayRandom);
+            const count = Math.min(MULTI_BALL_COUNT + upgrades.multi * 3, MAX_BALLS - balls.length);
             for (let i = 0; i < count; i++) {
                 const angle = (i / count) * Math.PI * 1.5 - Math.PI * 0.75;
                 balls.push(createBall(src.x, src.y, angle));
@@ -1964,7 +1966,7 @@ function applyItem(item) {
             paddle.targetW = Math.min(paddle.targetW * 1.5, W * 0.66);
             break;
         case 'FIRE_BALL':
-            effects.fireBall = EFFECT_DURATION_MS;
+            effects.fireBall = EFFECT_DURATION_MS + upgrades.fire * 2000;
             break;
         case 'MEGA_BALL':
             playSound('megaBall');
@@ -1977,7 +1979,41 @@ function applyItem(item) {
 // ═══════════════════════════════════════════════════════════════
 // GAME LOGIC
 // ═══════════════════════════════════════════════════════════════
+function damageBrick(br, { source, nx, ny }) {
+    if (!br.alive) return;
+    br.hp--;
+    br.flashTimer = BRICK_FLASH_FRAMES;
+    playSound('brick');
+    const destroyed = br.hp <= 0;
+    let multiplier = 1;
+    if (source === 'ball') {
+        combo = gameplayTimeMs - lastHitTime < COMBO_WINDOW_MS ? combo + 1 : 1;
+        lastHitTime = gameplayTimeMs;
+        maxCombo = Math.max(maxCombo, combo);
+        Object.assign(comboDisplay, { value: combo, scale: 1.8, alpha: 1, label: getComboLabel(combo) });
+        multiplier += Math.min(combo, 30) * 0.3;
+        if (!prefersReducedMotion && combo >= 5) shake.intensity = Math.max(shake.intensity, Math.min(combo * 0.25, 6));
+    }
+    if (source === 'ball' || destroyed) {
+        const pts = Math.floor(getBrickScore(br.maxHp) * multiplier);
+        score += pts;
+        addFloatingText(br.x + br.w / 2, br.y + br.h / 2, `+${pts}`, theme.text3);
+    }
+    applyBrickHitFeedback(br, { nx, ny, destroyed });
+    if (destroyed) {
+        br.alive = false;
+        lastDestructionTime = gameplayTimeMs;
+        tryDropItem(br.x + br.w / 2, br.y + br.h / 2);
+    }
+    syncBrickLayerBrick(br);
+}
+
 function startGame() {
+    const requestedSeed = new URLSearchParams(location.search).get('seed');
+    runSeed = requestedSeed !== null && /^\d{1,10}$/.test(requestedSeed)
+        ? Number(requestedSeed) >>> 0 : crypto.getRandomValues(new Uint32Array(1))[0];
+    gameplayRandom = createSeededRandom(runSeed);
+    upgrades = { ammo: 0, fire: 0, multi: 0 };
     score = 0; lives = START_LIVES; level = 0;
     maxCombo = 0; combo = 0; lastHitTime = 0; particles = []; floatingTexts = [];
     impactBursts = [];
@@ -2035,7 +2071,7 @@ function update(stepMs = FIXED_STEP_MS) {
     }
     if (state === 'STAGE_CLEAR') {
         stageTimerMs -= stepMs;
-        if (stageTimerMs <= 0) nextLevel();
+        if (stageTimerMs <= 0) state = 'UPGRADE';
         return;
     }
     if (state !== 'PLAYING') return;
@@ -2108,6 +2144,10 @@ function update(stepMs = FIXED_STEP_MS) {
             }
         }
 
+        // A piercing ball damages each brick once per passage, not once per tick.
+        for (const br of b.fireContacts) {
+            if (!br.alive || !ballRectCollision(b, br) || effects.fireBall <= 0) b.fireContacts.delete(br);
+        }
         // Bricks
         const ballRows = getBrickRowRange({
             y: b.y,
@@ -2122,7 +2162,7 @@ function update(stepMs = FIXED_STEP_MS) {
             for (const br of brickRows[row]) {
                 if (!br.alive) continue;
                 const hit = ballRectCollision(b, br);
-                if (!hit) continue;
+                if (!hit || b.fireContacts.has(br)) continue;
 
                 const isFire = effects.fireBall > 0;
                 if (!isFire) {
@@ -2131,37 +2171,8 @@ function update(stepMs = FIXED_STEP_MS) {
                     b.y += hit.ny * hit.overlap;
                 }
 
-                br.hp--;
-                br.flashTimer = BRICK_FLASH_FRAMES;
-                playSound('brick');
-
-                // Combo
-                const now = gameplayTimeMs;
-                combo = (now - lastHitTime < COMBO_WINDOW_MS) ? combo + 1 : 1;
-                lastHitTime = now;
-                if (combo > maxCombo) maxCombo = combo;
-                comboDisplay.value = combo;
-                comboDisplay.scale = 1.8;
-                comboDisplay.alpha = 1;
-                comboDisplay.label = getComboLabel(combo);
-
-                // Score
-                const base = getBrickScore(br.maxHp);
-                const comboMult = 1 + Math.min(combo, 30) * 0.3;
-                const pts = Math.floor(base * comboMult);
-                score += pts;
-                addFloatingText(br.x + br.w / 2, br.y + br.h / 2, `+${pts}`, theme.text3);
-
-                if (!prefersReducedMotion && combo >= 5) shake.intensity = Math.max(shake.intensity, Math.min(combo * 0.25, 6));
-
-                const destroyed = br.hp <= 0;
-                applyBrickHitFeedback(br, { nx: hit.nx, ny: hit.ny, destroyed });
-
-                if (destroyed) {
-                    br.alive = false;
-                    tryDropItem(br.x + br.w / 2, br.y + br.h / 2);
-                }
-                syncBrickLayerBrick(br);
+                damageBrick(br, { source: 'ball', nx: hit.nx, ny: hit.ny });
+                if (isFire) b.fireContacts.add(br);
                 row = ballRows.end;
                 break;
             }
@@ -2202,19 +2213,7 @@ function update(stepMs = FIXED_STEP_MS) {
                 if (!br.alive) continue;
                 if (bl.x > br.x - BULLET_W / 2 && bl.x < br.x + br.w + BULLET_W / 2 &&
                     bl.y > br.y && bl.y < br.y + br.h) {
-                    br.hp--;
-                    br.flashTimer = BRICK_FLASH_FRAMES;
-                    playSound('brick');
-                    const destroyed = br.hp <= 0;
-                    applyBrickHitFeedback(br, { nx: 0, ny: -1, destroyed });
-                    if (destroyed) {
-                        const pts = getBrickScore(br.maxHp);
-                        score += pts;
-                        addFloatingText(br.x + br.w / 2, br.y + br.h / 2, `+${pts}`, theme.text3);
-                        br.alive = false;
-                        tryDropItem(br.x + br.w / 2, br.y + br.h / 2);
-                    }
-                    syncBrickLayerBrick(br);
+                    damageBrick(br, { source: 'bullet', nx: 0, ny: -1 });
                     hit = true;
                     row = bulletRows.end;
                     break;
@@ -2224,8 +2223,15 @@ function update(stepMs = FIXED_STEP_MS) {
         if (hit) { bullets.splice(i, 1); }
     }
 
+    const remaining = bricks.reduce((count, br) => count + Number(br.alive), 0);
+    const bonusAmmo = getCleanupAmmo({ remaining, idleMs: gameplayTimeMs - lastDestructionTime, bullets: bulletsLeft });
+    if (bonusAmmo > 0) {
+        bulletsLeft += bonusAmmo;
+        lastDestructionTime = gameplayTimeMs;
+        addFloatingText(W / 2, PADDLE_Y - 70, `CLEANUP +${bonusAmmo} AMMO`, theme.text3);
+    }
     const frameOutcome = resolveFrameOutcome({
-        allBricksCleared: bricks.every(b => !b.alive),
+        allBricksCleared: remaining === 0,
         ballsRemaining: balls.length,
         lives,
     });
@@ -2822,7 +2828,7 @@ function renderHUD() {
     // Effects bar
     const active = [];
     if (effects.widePaddle > 0) active.push({ name: 'WIDE', color: theme.text3, t: effects.widePaddle / EFFECT_DURATION_MS });
-    if (effects.fireBall > 0) active.push({ name: 'FIRE', color: theme.fireBall, t: effects.fireBall / EFFECT_DURATION_MS });
+    if (effects.fireBall > 0) active.push({ name: 'FIRE', color: theme.fireBall, t: effects.fireBall / (EFFECT_DURATION_MS + upgrades.fire * 2000) });
     if (effects.megaBall > 0) active.push({ name: 'MEGA', color: theme.megaBall, t: effects.megaBall / MEGA_BALL_DURATION_MS });
 
     if (active.length > 0) {
@@ -3689,6 +3695,7 @@ function render() {
     const showCursor = state !== 'PLAYING' && state !== 'STAGE_INTRO' && state !== 'STAGE_CLEAR';
     setUiCursorVisible(showCursor);
     const snapshot = getRenderSnapshot();
+    if (!snapshot.useThreeGameplay && brickLayerDirty) rebuildBrickLayer();
     const useThreeBackground = snapshot.useThreeEffects;
     const useThreeGameplay = snapshot.useThreeGameplay;
     const useThreeOverlay = snapshot.useThreeOverlay;

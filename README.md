@@ -23,8 +23,11 @@ Menu buttons support Tab and Enter/Space, including world selection and rankings
 - Break all bricks to clear the stage
 - Catch falling items for power-ups
 - Don't let the ball fall — you have 3 lives
-- Stages 1–10 are hand-designed; stage 11+ generates infinitely with random HP bricks
+- Stages 1–10 are hand-designed; stage 11+ cycles through corridor, cluster, and crossing patterns with seeded random HP bricks
 - Even early stages get a light density boost, while mid and late stages pack in much harder
+- With 1–5 bricks left and no destruction for 8 seconds, cleanup support refills ammo to 3 shots if you have fewer. Further refills wait another 8 seconds; pauses do not advance this timer.
+- After the clear celebration, choose one upgrade using mouse, touch, or Tab and Enter/Space. The next stage waits for your choice.
+- Upgrades stack for the current run: **Extra ammo** adds 3 starting shots per future stage, **Longer fire** adds 2 seconds per fire pickup, and **More balls** adds 3 balls per multi pickup (still capped at 300 active balls). Starting a new run resets upgrades.
 
 ## 🎨 Themes
 
@@ -48,7 +51,7 @@ Items drop from destroyed bricks (45% chance):
 |---|---|
 | ●●● Multi Ball | Spawns 15 extra balls |
 | ◄► Wide Paddle | Expands paddle for 10 seconds |
-| 🔥 Fire Ball | Ball pierces through bricks for 10 seconds |
+| 🔥 Fire Ball | Ball pierces through bricks for 10 seconds; hits each brick once per passage |
 | 🌟 Mega Ball | Giant ball for 8 seconds |
 
 ## 🏗️ Stage Design
@@ -65,7 +68,7 @@ Items drop from destroyed bricks (45% chance):
 | 8 | Heart | 32 |
 | 9 | Fortress | 39 |
 | 10 | Ultimate Wall | 39 |
-| 11+ | Endless (random HP) | 39 |
+| 11+ | Endless (corridors / clusters / crossings, random HP) | 39 |
 
 ## 📁 Project Structure
 
@@ -98,6 +101,10 @@ npm run test:browser
 
 `verify` runs syntax checks and the deterministic rules/contract tests. Browser tests use Playwright only during development and cover the real `index.html` boot path, keyboard movement and pause controls, touch score entry, and WebGL fallbacks. The gameplay tests advance the clock through a test-only copy of the game; the shipped files expose no test controls.
 
+Gameplay randomness is separate from particles, shake, and audio. Open `index.html?seed=42` to reproduce the same random stream; matching gameplay inputs and upgrade choices are also required to reproduce a run. A plain URL starts each run with a fresh seed. Endless layouts keep their open corridors instead of applying the early-stage density pass.
+
+Gameplay regressions cover upgrade selection on keyboard/touch, stacking and reset, cleanup timing and pause, piercing contact, ball/bullet score differences, item expiry and ball caps, seeded randomness, and Canvas redraw batching. Pure-rule tests cover corner reflections, overlap separation, and endless pattern bounds.
+
 Browser regressions also cover score-save retry, keyboard world selection, mobile pause controls, reduced-motion combo impacts, ranking cache invalidation, and WebGL buffer resizing.
 
 An existing Chrome or Chromium can also be used by setting `CHROME_BIN` to its executable path, without downloading a browser. Set `REQUIRE_BROWSER=1` to fail when no browser is installed (as CI does); otherwise the browser tests report a skip. On Linux, missing browser system libraries can be installed with `npx playwright-core install-deps chromium`.
@@ -108,7 +115,7 @@ The game still runs by opening `index.html` directly in a browser. No server, bu
 
 Recent rendering optimizations keep brick destruction effects stable without changing the local-file workflow:
 
-- Bricks are composited through a dedicated layer canvas and rebuilt only when brick state changes
+- Bricks are composited through a dedicated layer canvas; multiple hits mark it dirty and trigger one rebuild before the next Canvas render, including after WebGL fallback
 - Hit flashes are rendered as an overlay instead of forcing full frame brick restyling
 - Particle rendering avoids unnecessary canvas state saves for most particle styles
 - Ball trails scale down automatically when multi-ball counts get high

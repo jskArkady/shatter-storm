@@ -25,6 +25,59 @@
         [2600, 'BEYOND LIMIT!'],
     ];
 
+    // Gameplay owns this stream; visual effects continue to use Math.random.
+    function createSeededRandom(seed) {
+        let value = seed >>> 0;
+        return () => {
+            value = (value + 0x6D2B79F5) >>> 0;
+            let mixed = Math.imul(value ^ value >>> 15, value | 1);
+            mixed ^= mixed + Math.imul(mixed ^ mixed >>> 7, mixed | 61);
+            return ((mixed ^ mixed >>> 14) >>> 0) / 4294967296;
+        };
+    }
+
+    function generateEndlessRows(stageIndex, random, rowCount = 39, cols = 38) {
+        const pattern = (stageIndex - 10) % 3;
+        const shift = Math.floor(random() * 6);
+        const maxHp = Math.min(3 + Math.floor((stageIndex - 10) / 3), 8);
+        return Array.from({ length: rowCount }, (_, r) =>
+            Array.from({ length: cols }, (_, c) => {
+                const filled = pattern === 0 ? (c + Math.floor(r / 6) + shift) % 10 < 7
+                    : pattern === 1 ? r % 8 < 5 && (c + shift) % 9 < 6
+                    : (r + c + shift) % 12 < 4 || (r - c + cols + shift) % 12 < 4;
+                return filled ? 1 + Math.floor(random() * maxHp) : 0;
+            }));
+    }
+
+    function getCleanupAmmo({ remaining, idleMs, bullets }) {
+        return remaining > 0 && remaining <= 5 && idleMs >= 8000
+            ? Math.max(0, 3 - bullets) : 0;
+    }
+
+    function ballRectCollision(ball, rect) {
+        const cx = clamp(ball.x, rect.x, rect.x + rect.w);
+        const cy = clamp(ball.y, rect.y, rect.y + rect.h);
+        let dx = ball.x - cx, dy = ball.y - cy;
+        const d = Math.hypot(dx, dy);
+        const radius = ball.megaR || ball.r;
+        if (d >= radius) return null;
+        if (d === 0) {
+            const distances = [ball.y - rect.y, rect.y + rect.h - ball.y,
+                ball.x - rect.x, rect.x + rect.w - ball.x];
+            const face = distances.indexOf(Math.min(...distances));
+            const normals = [[0, -1], [0, 1], [-1, 0], [1, 0]];
+            [dx, dy] = normals[face];
+            return { nx: dx, ny: dy, overlap: radius + distances[face] };
+        }
+        return { nx: dx / d, ny: dy / d, overlap: radius - d };
+    }
+
+    function reflectBall(ball, nx, ny) {
+        const dot = ball.vx * nx + ball.vy * ny;
+        ball.vx -= 2 * dot * nx;
+        ball.vy -= 2 * dot * ny;
+    }
+
     function countLevelBricks(rows) {
         let count = 0;
         for (const row of rows) {
@@ -624,6 +677,7 @@
     }
 
     return {
+        createSeededRandom, generateEndlessRows, getCleanupAmmo, ballRectCollision, reflectBall,
         advanceFixedStepClock,
         advanceImpactBursts,
         advanceImpactSlices,
