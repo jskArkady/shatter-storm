@@ -56,6 +56,8 @@ body {
     align-items: center;
     min-height: 100svh;
     overflow: hidden;
+    /* Thumbs steer outside the field too; menus keep scrolling and zooming. */
+    touch-action: pinch-zoom;
     font-family: 'Segoe UI', system-ui, sans-serif;
     transition: background 180ms ease;
 }
@@ -232,7 +234,7 @@ body.is-ui-cursor #game {
 }
 
 .game-control {
-    position: absolute;
+    position: fixed;
     right: 12px;
     bottom: 12px;
     z-index: 5;
@@ -241,6 +243,27 @@ body.is-ui-cursor #game {
     background: #161b30;
     color: #fff;
 }
+
+#toggle-sound {
+    z-index: 6;
+    top: 12px;
+    bottom: auto;
+    padding: 8px;
+}
+
+/* Near 4:3 there is no margin beside or below the field, so the buttons share the HUD row. */
+@media (min-aspect-ratio: 21/20) and (max-aspect-ratio: 31/20) {
+    .game-control {
+        /* Measured from the edge of the field, where the lives are drawn. */
+        --field-edge: calc((100vw - min(100vw, 100svh * 4 / 3, 1600px)) / 2);
+        top: 2px;
+        bottom: auto;
+        right: calc(var(--field-edge) + 144px);
+    }
+    #toggle-sound { top: 2px; right: calc(var(--field-edge) + 92px); }
+}
+
+#item-help { display: none; }
 
 #menu-controls[hidden],
 #pause-controls[hidden],
@@ -288,6 +311,14 @@ body.is-ui-cursor #game {
         background: linear-gradient(#0009, #0009), var(--control-bg, #161b30);
         border-color: var(--control-accent, #8eeaff);
         overflow-wrap: anywhere;
+    }
+
+    #item-help {
+        display: grid;
+        grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+        gap: 8px 12px;
+        list-style: none;
+        line-height: 1.5;
     }
 
     #theme-controls button[aria-pressed="true"] {

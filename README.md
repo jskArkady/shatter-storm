@@ -14,9 +14,10 @@ Open `index.html` in any modern browser. No server or build tools required.
 | Left / Right or A / D | Move paddle with the keyboard |
 | Click / Space | Shoot bullets (10 per stage) |
 | ESC / P | Pause |
-| Q | Quit & save score |
+| Q | Pause; press again to quit & save score |
+| M | Mute (remembered) |
 
-Menu buttons support Tab and Enter/Space, including world selection and rankings. Small screens use a scrollable menu with touch-sized controls. During play, the **Pause** button opens **Resume** and **Quit** controls.
+Menu buttons support Tab and Enter/Space, including world selection and rankings. Small screens use a scrollable menu with touch-sized controls. During play, the **Pause** button opens **Resume** and **Quit** controls. After the **Resume** button, play waits one second so you can move the paddle back. The speaker button mutes the game.
 
 ### Rules
 
@@ -26,8 +27,9 @@ Menu buttons support Tab and Enter/Space, including world selection and rankings
 - Stages 1–10 are hand-designed; stage 11+ cycles through corridor, cluster, and crossing patterns with seeded random HP bricks
 - Even early stages get a light density boost, while mid and late stages pack in much harder
 - With 1–5 bricks left and no destruction for 8 seconds, cleanup support refills ammo to 3 shots if you have fewer. Further refills wait another 8 seconds; pauses do not advance this timer.
+- After 8 seconds in a row with 5 or fewer balls, the next brick you hit with a ball or a shot drops a Multi Ball. Pauses do not advance this timer either.
 - After the clear celebration, choose one upgrade using mouse, touch, or Tab and Enter/Space. The next stage waits for your choice.
-- Upgrades stack for the current run: **Extra ammo** adds 3 starting shots per future stage, **Longer fire** adds 2 seconds per fire pickup, and **More balls** adds 3 balls per multi pickup (still capped at 300 active balls). Starting a new run resets upgrades.
+- Upgrades stack for the current run: **Extra ammo** adds 3 starting shots per future stage, **Longer fire** adds 2 seconds per fire pickup, and **More balls** adds 3 balls per multi pickup (still capped at 200 active balls). Starting a new run resets upgrades.
 
 ## 🎨 Themes
 
@@ -103,9 +105,9 @@ npm run test:browser
 
 Gameplay randomness is separate from particles, shake, and audio. Open `index.html?seed=42` to reproduce the same random stream; matching gameplay inputs and upgrade choices are also required to reproduce a run. A plain URL starts each run with a fresh seed. Endless layouts keep their open corridors instead of applying the early-stage density pass.
 
-Gameplay regressions cover upgrade selection on keyboard/touch, stacking and reset, cleanup timing and pause, piercing contact, ball/bullet score differences, item expiry and ball caps, seeded randomness, and Canvas redraw batching. Pure-rule tests cover corner reflections, overlap separation, and endless pattern bounds.
+Gameplay regressions cover upgrade selection on keyboard/touch, stacking and reset, cleanup timing and pause, the guaranteed Multi Ball, piercing contact, ball/bullet score differences, item expiry and ball caps, seeded randomness, and Canvas redraw batching. Pure-rule tests cover corner reflections, overlap separation, and endless pattern bounds.
 
-Browser regressions also cover score-save retry, keyboard world selection, mobile pause controls, reduced-motion combo impacts, ranking cache invalidation, and WebGL buffer resizing.
+Browser regressions also cover Q confirmation, the resume hold, button placement, mute, item help, leftover visuals, layer alignment, score-save retry, keyboard world selection, mobile pause controls, reduced-motion combo impacts, ranking cache invalidation, and WebGL buffer resizing.
 
 An existing Chrome or Chromium can also be used by setting `CHROME_BIN` to its executable path, without downloading a browser. Set `REQUIRE_BROWSER=1` to fail when no browser is installed (as CI does); otherwise the browser tests report a skip. On Linux, missing browser system libraries can be installed with `npx playwright-core install-deps chromium`.
 
@@ -115,7 +117,10 @@ The game still runs by opening `index.html` directly in a browser. No server, bu
 
 Recent rendering optimizations keep brick destruction effects stable without changing the local-file workflow:
 
-- Bricks are composited through a dedicated layer canvas; multiple hits mark it dirty and trigger one rebuild before the next Canvas render, including after WebGL fallback
+- WebGL glows, particles, trails, rings, flashes, and ball cores are drawn in one batch per texture instead of one draw call each, with the same colors, sizes, and rotation
+- Brick buffers and HP digits are reused until a brick is hit, a stage loads, or the world changes
+- Without WebGL, bricks are composited through a dedicated layer canvas; a few hits repaint only the bricks they touch, and many hits trigger one rebuild before the next render
+- The loop draws once per simulation step, and not at all behind the small-window menu, which covers every canvas
 - Hit flashes are rendered as an overlay instead of forcing full frame brick restyling
 - Particle rendering avoids unnecessary canvas state saves for most particle styles
 - Ball trails scale down automatically when multi-ball counts get high

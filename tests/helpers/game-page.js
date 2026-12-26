@@ -1,6 +1,5 @@
 const assert = require('node:assert/strict');
-const { cpSync, mkdtempSync, readFileSync, rmSync, writeFileSync } = require('node:fs');
-const { tmpdir } = require('node:os');
+const { readFileSync } = require('node:fs');
 const { join, resolve } = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { launchBrowser, collectPageErrors } = require('./browser');
@@ -8,23 +7,18 @@ const { launchBrowser, collectPageErrors } = require('./browser');
 async function createGamePage(t, { touch = false, webgl = false, reducedMotion = 'reduce', seed } = {}) {
     const browser = await launchBrowser(t, webgl ? [] : ['--disable-webgl']);
     if (!browser) return null;
-    const directory = mkdtempSync(join(tmpdir(), 'shatter-storm-gameplay-'));
-    t.after(() => rmSync(directory, { recursive: true, force: true }));
     const root = resolve(__dirname, '../..');
-    for (const file of ['index.html', 'style.css', 'game-rules.js', 'three-renderer.js', 'vendor']) {
-        cpSync(join(root, file), join(directory, file), { recursive: true });
-    }
     const source = readFileSync(join(root, 'game.js'), 'utf8');
     assert.match(source, /\}\)\(\);\s*$/);
-    // Hooks exist only in this temporary copy. State changes still run the game logic.
+    // Hooks exist only in the served response. State changes still run the game logic.
     const hook = `
 globalThis.gameTest = {
     step(count = 1) { for (let i = 0; i < count; i++) update(); render(); },
-    clearStage() { bricks.forEach(br => { br.alive = false; }); brickLayerDirty = true; update(); render(); },
+    clearStage() { bricks.forEach(br => { br.alive = false; }); markAllBricksChanged(); update(); render(); },
     finishClear() { update(STAGE_CLEAR_DURATION_MS); render(); },
     restart() { startGame(); render(); },
     grantItem(id) { applyItem({ type: { id } }); },
-    setupScenario({ hp = 4, fire = false, ammo = 0, idle = 0 } = {}) {
+    setupScenario({ hp = 4, fire = false, ammo = 0, idle = 0, lowBall = 0 } = {}) {
         state = 'PLAYING';
         const br = { x: 700, y: BRICK_OFFSET_TOP, w: BRICK_W, h: BRICK_H, hp, maxHp: hp, alive: true, flashTimer: 0, row: 0 };
         bricks = [br]; brickRows = [[br]];
@@ -32,21 +26,22 @@ globalThis.gameTest = {
         effects = { widePaddle: 0, fireBall: fire ? 10000 : 0, megaBall: 0 };
         bullets = []; items = []; score = 0; combo = 0; bulletsLeft = ammo;
         lastDestructionTime = gameplayTimeMs - idle;
-        brickLayerDirty = true;
+        lowBallMs = lowBall;
+        markAllBricksChanged();
         render();
     },
     reverseBall() { balls[0].vy *= -1; },
-    parkBall() { balls = [createBall(W / 2, H / 2, 0)]; },
+    parkBall(count = 1) { balls = Array.from({ length: count }, () => createBall(W / 2, H / 2, 0)); },
     setAmmo(value) { bulletsLeft = value; },
     shootAtBrick() { bullets.push({ x: bricks[0].x + 2, y: bricks[0].y + 4 + BULLET_SPEED, vy: -BULLET_SPEED }); },
-    countRebuilds(action) {
-        const original = rebuildBrickLayer;
+    countLayerUpdates(action) {
+        const original = updateBrickLayer;
         let count = 0;
-        rebuildBrickLayer = () => { count++; original(); };
+        updateBrickLayer = () => { count++; original(); };
         try {
             if (action === 'hits') for (let i = 0; i < 3; i++) damageBrick(bricks[0], { source: 'bullet', nx: 0, ny: -1 });
             render(); render();
-        } finally { rebuildBrickLayer = original; }
+        } finally { updateBrickLayer = original; }
         return count;
     },
     randomScenario() {
@@ -67,15 +62,40 @@ globalThis.gameTest = {
         update(); render();
     },
     snapshot() { return {
-        state, level, upgrades: { ...upgrades }, runSeed, brickHp: bricks.map(br => br.hp), brickLayerDirty, gameplayTimeMs, paddle: { ...paddle }, mouseX, balls: balls.map(ball => ({ ...ball })),
+        state, level, upgrades: { ...upgrades }, runSeed, brickHp: bricks.map(br => br.hp), gameplayTimeMs, paddle: { ...paddle }, mouseX, balls: balls.map(ball => ({ ...ball })), items: items.map(item => item.type.id),
         lives, score, bulletsLeft, effects: { ...effects }, renderFlags: { ...renderFlags },
         startButton: startButton && { ...startButton }, ranking: loadRanking(),
-        themeKey: currentThemeKey, combo, shake: { ...shake }, depthPulse,
+        themeKey: currentThemeKey, combo, shake: { ...shake }, depthPulse, isMuted,
     }; },
+    // Runs the real loop with the given display times and reports how often it drew a frame.
+    countFrames(timestamps) {
+        const original = render;
+        let count = 0;
+        render = () => { count++; original(); };
+        try { timestamps.forEach(loop); } finally { render = original; }
+        return count;
+    },
+    loadStage(number) { level = number - 1; loadLevel(level); state = 'PLAYING'; render(); },
+    pickTheme(key) { setTheme(key); render(); },
+    destroyBrick() { const brick = bricks.find(brick => brick.alive); while (brick.alive) damageBrick(brick, { source: 'bullet', nx: 0, ny: -1 }); render(); },
+    webglLoad() {
+        const { brickMesh, brickLightBatch, renderer } = threeGameplayRenderer;
+        return {
+            calls: [threeRenderer.renderer, renderer, threeOverlayRenderer.renderer].map(({ info }) => info.render.calls),
+            living: bricks.filter(brick => brick.alive).length, drawn: brickMesh.count, lights: brickLightBatch.count,
+            firstColor: [...brickMesh.instanceColor.array.slice(0, 3)],
+        };
+    },
+    visuals() {
+        const { balls, itemGlows, bulletGlows, brickFlashes, paddleAura, comboPulse } = getRenderSnapshot();
+        return {
+            leftovers: balls.length + itemGlows.length + bulletGlows.length + brickFlashes.length + Number(paddleAura !== null) + Number(comboPulse !== null),
+            layerScales: [threeGameplayRenderer.gameplayRoot.scale.x, threeOverlayRenderer.overlayRoot.scale.x],
+        };
+    },
 };
 render();
 `;
-    writeFileSync(join(directory, 'game.js'), source.replace(/\}\)\(\);\s*$/, hook + '\n})();\n'));
     const page = await browser.newPage({
         viewport: touch ? { width: 390, height: 844 } : { width: 1000, height: 800 },
         hasTouch: touch,
@@ -84,7 +104,12 @@ render();
     });
     collectPageErrors(page, t);
     await page.addInitScript(() => { window.requestAnimationFrame = () => 0; });
-    await page.goto(pathToFileURL(join(directory, 'index.html')).href + (seed === undefined ? '' : `?seed=${seed}`));
+    // Swapping the script in flight avoids a temp copy, which sandboxed (snap) browsers cannot read.
+    await page.route('**/game.js', route => route.fulfill({
+        contentType: 'text/javascript',
+        body: source.replace(/\}\)\(\);\s*$/, () => `${hook}\n})();\n`),
+    }));
+    await page.goto(pathToFileURL(join(root, 'index.html')).href + (seed === undefined ? '' : `?seed=${seed}`));
     await page.waitForFunction(() => !!globalThis.gameTest);
     return page;
 }
@@ -109,6 +134,7 @@ async function enterNameScreen(page, touch = false) {
         assert.equal((await snapshot(page)).state, 'GAME_OVER');
         await page.locator('#game').tap();
     } else {
+        await page.keyboard.press('q');
         await page.keyboard.press('q');
         assert.equal((await snapshot(page)).state, 'GAME_OVER');
         await page.keyboard.press('Enter');

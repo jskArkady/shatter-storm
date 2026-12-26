@@ -308,10 +308,7 @@ function setTheme(key) {
     for (const button of document.querySelectorAll('[data-theme]')) {
         button.setAttribute('aria-pressed', String(button.dataset.theme === currentThemeKey));
     }
-    if (bricks.length > 0) {
-        rebuildBrickLayer();
-        if (state === 'STAGE_INTRO') stageIntroBrickSnapshot = buildStageIntroSnapshot();
-    }
+    markAllBricksChanged();
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -361,16 +358,19 @@ const { brickWidth: BRICK_W } = getBrickLayoutMetrics({
     pad: BRICK_PAD,
 });
 const BRICK_H = 16;
+const BRICK_GLOW_REACH = 20, MAX_BRICK_PATCHES = 20;
 const ITEM_SIZE = 24, ITEM_FALL_SPEED = 5.6;
-const MAX_BALLS = 300, START_LIVES = 3;
+const MAX_BALLS = 200, START_LIVES = 3;
 const COMBO_WINDOW_MS = 1800;
 const MULTI_BALL_COUNT = 15;
+const LOW_BALL_COUNT = 5, LOW_BALL_GUARANTEE_MS = 8000;
 const EFFECT_DURATION_MS = 10000;
 const MEGA_BALL_DURATION_MS = 8000;
 const FIXED_STEP_MS = 1000 / 60;
 const MAX_FRAME_DELTA_MS = 250;
 const STAGE_INTRO_DURATION_MS = 1500;
 const STAGE_CLEAR_DURATION_MS = 2000;
+const RESUME_HOLD_MS = 1000;
 const BRICK_FLASH_FRAMES = 6;
 const RANKING_KEY = 'shatterStorm_v7';
 const MAX_RANKING = 10;
@@ -401,6 +401,14 @@ const ITEM_HELP = {
     FIRE_BALL: { title: 'FIRE BALL', duration: '10 sec', description: 'Pierces bricks on impact.' },
     MEGA_BALL: { title: 'MEGA BALL', duration: '8 sec', description: 'Turns the ball giant.' },
 };
+for (const { id } of ITEM_TYPES) {
+    const { title, duration, description } = ITEM_HELP[id];
+    const entry = document.createElement('li');
+    const name = document.createElement('strong');
+    name.textContent = title;
+    entry.append(name, ` ${duration}: ${description}`);
+    document.getElementById('item-help').append(entry);
+}
 const TOTAL_ITEM_WEIGHT = ITEM_TYPES.reduce((s, i) => s + i.weight, 0);
 const ITEM_DROP_CHANCE = 0.45;
 
@@ -418,6 +426,7 @@ const skipName = document.getElementById('skip-name');
 const menuControls = document.getElementById('menu-controls');
 const pauseControls = document.getElementById('pause-controls');
 const pauseGameButton = document.getElementById('pause-game');
+const soundButton = document.getElementById('toggle-sound');
 const startGameButton = document.getElementById('start-game');
 const rankingMenuButton = document.getElementById('show-ranking');
 const resumeGameButton = document.getElementById('resume-game');
@@ -465,22 +474,53 @@ const hsl = (h, s, l) => `hsl(${h},${s}%,${l}%)`;
 // ═══════════════════════════════════════════════════════════════
 // SOUND ENGINE
 // ═══════════════════════════════════════════════════════════════
-let audioCtx = null;
+const MUTED_KEY = 'shatterStorm_muted';
+// The limiter adds make-up gain; at this level a single sound is as loud as it would be without it.
+const MASTER_VOLUME = 0.5;
+let audioCtx = null, masterGain = null;
+let isMuted = false;
+try { isMuted = getStorage()?.getItem(MUTED_KEY) === '1'; } catch { /* Sound stays on without storage. */ }
+
 function ensureAudio() {
     if (!audioCtx) {
         const AC = window.AudioContext || window.webkitAudioContext;
-        if (AC) audioCtx = new AC();
+        if (AC) {
+            audioCtx = new AC();
+            masterGain = audioCtx.createGain();
+            masterGain.gain.value = isMuted ? 0 : MASTER_VOLUME;
+            // Hundreds of overlapping hits would clip; the limiter keeps the mix below full scale.
+            const limiter = audioCtx.createDynamicsCompressor();
+            limiter.threshold.value = -18;
+            limiter.knee.value = 6;
+            limiter.ratio.value = 12;
+            limiter.attack.value = 0.002;
+            limiter.release.value = 0.12;
+            masterGain.connect(limiter);
+            limiter.connect(audioCtx.destination);
+        }
     }
     if (audioCtx && audioCtx.state === 'suspended') audioCtx.resume();
 }
 
+function syncSoundButton() {
+    soundButton.textContent = isMuted ? '🔇' : '🔊';
+    soundButton.setAttribute('aria-pressed', String(isMuted));
+}
+
+function toggleMute() {
+    isMuted = !isMuted;
+    if (masterGain) masterGain.gain.value = isMuted ? 0 : MASTER_VOLUME;
+    try { getStorage()?.setItem(MUTED_KEY, isMuted ? '1' : '0'); } catch { /* Lasts until reload. */ }
+    syncSoundButton();
+}
+
 function playSound(type) {
-    if (!audioCtx) return;
+    if (!audioCtx || isMuted) return;
     const now = audioCtx.currentTime;
     const createOscillator = (frequency, wave = 'sine', volume = 0.12) => {
         const osc = audioCtx.createOscillator();
         const gain = audioCtx.createGain();
-        osc.type = wave; osc.connect(gain); gain.connect(audioCtx.destination);
+        osc.type = wave; osc.connect(gain); gain.connect(masterGain);
         osc.frequency.setValueAtTime(frequency, now);
         gain.gain.setValueAtTime(volume, now);
         return { osc, gain };
@@ -506,7 +546,7 @@ function playSound(type) {
         case 'multiBall': {
             [0, 3, 7, 12].forEach((note, i) => {
                 const o = audioCtx.createOscillator(); const g = audioCtx.createGain();
-                o.type = 'sine'; o.connect(g); g.connect(audioCtx.destination);
+                o.type = 'sine'; o.connect(g); g.connect(masterGain);
                 const t = now + i * 0.05;
                 o.frequency.setValueAtTime(440 * Math.pow(2, note / 12), t);
                 g.gain.setValueAtTime(0.13, t);
@@ -523,7 +563,7 @@ function playSound(type) {
         case 'megaBall': {
             [0, 5, 12].forEach((note, i) => {
                 const o = audioCtx.createOscillator(); const g = audioCtx.createGain();
-                o.type = 'sine'; o.connect(g); g.connect(audioCtx.destination);
+                o.type = 'sine'; o.connect(g); g.connect(masterGain);
                 const t = now + i * 0.08;
                 o.frequency.setValueAtTime(220 * Math.pow(2, note / 12), t);
                 g.gain.setValueAtTime(0.16, t);
@@ -545,7 +585,7 @@ function playSound(type) {
         case 'levelClear': {
             [0, 4, 7, 12, 16].forEach((note, i) => {
                 const o = audioCtx.createOscillator(); const g = audioCtx.createGain();
-                o.type = 'triangle'; o.connect(g); g.connect(audioCtx.destination);
+                o.type = 'triangle'; o.connect(g); g.connect(masterGain);
                 const t = now + i * 0.1;
                 o.frequency.setValueAtTime(523 * Math.pow(2, note / 12), t);
                 g.gain.setValueAtTime(0.16, t);
@@ -780,16 +820,18 @@ function updateFloatingTexts() {
     }
 }
 function renderFloatingTexts() {
+    ctx.save();
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.shadowBlur = 8;
+    let color = null, size = 0;
     for (const ft of floatingTexts) {
-        ctx.save();
+        const nextSize = Math.floor(14 * ft.scale);
+        if (nextSize !== size) { size = nextSize; ctx.font = `bold ${size}px sans-serif`; }
+        if (ft.color !== color) { color = ft.color; ctx.fillStyle = color; ctx.shadowColor = color; }
         ctx.globalAlpha = ft.life;
-        ctx.fillStyle = ft.color;
-        ctx.font = `bold ${Math.floor(14 * ft.scale)}px sans-serif`;
-        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-        ctx.shadowColor = ft.color; ctx.shadowBlur = 8;
         ctx.fillText(ft.text, ft.x, ft.y);
-        ctx.restore();
     }
+    ctx.restore();
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -1506,7 +1548,7 @@ function setRankingStorageNotice(error) {
     else rankingStorageNotice = '';
 }
 
-function getRankingStorage() {
+function getStorage() {
     try {
         return globalThis.localStorage;
     } catch {
@@ -1516,13 +1558,13 @@ function getRankingStorage() {
 
 function loadRanking() {
     if (rankingCache !== null) return rankingCache;
-    const { ranking, error } = loadRankingStore(getRankingStorage(), RANKING_KEY);
+    const { ranking, error } = loadRankingStore(getStorage(), RANKING_KEY);
     setRankingStorageNotice(error);
     rankingCache = trimRankingEntries(ranking, MAX_RANKING);
     return rankingCache;
 }
 function saveRanking(ranking) {
-    const { ok, error } = saveRankingStore(getRankingStorage(), RANKING_KEY, ranking);
+    const { ok, error } = saveRankingStore(getStorage(), RANKING_KEY, ranking);
     setRankingStorageNotice(error);
     if (ok) rankingCache = ranking;
     return ok;
@@ -1546,7 +1588,12 @@ let runSeed = 0;
 let gameplayRandom = createSeededRandom(runSeed);
 let upgrades = { ammo: 0, fire: 0, multi: 0 };
 let lastDestructionTime = 0;
-let brickLayerDirty = true;
+let lowBallMs = 0;
+let resumeHoldMs = 0;
+// Every cached picture of the bricks compares this counter instead of redrawing them each frame.
+let bricksVersion = 0;
+let brickLayerStale = true;
+const changedBricks = new Set();
 const upgradeControls = document.getElementById('upgrade-controls');
 
 let score = 0, lives = 0, level = 0;
@@ -1554,9 +1601,11 @@ let combo = 0, lastHitTime = 0, maxCombo = 0;
 let balls = [], bricks = [], items = [], bullets = [];
 let brickRows = [];
 let stageIntroBrickCount = 0;
-let stageIntroBrickSnapshot = null;
+let brickBodies = [], brickBodiesVersion = -1;
+let brickLabelCanvas = null, brickLabelsVersion = -1;
 let brickLayerCanvas = null;
 let brickLayerCtx = null;
+let brickPatchCtx = null;
 let bulletsLeft = BULLETS_PER_STAGE;
 let paddle = { x: W / 2, w: PADDLE_BASE_W, targetW: PADDLE_BASE_W };
 let mouseX = W / 2, mouseY = H / 2;
@@ -1620,33 +1669,55 @@ function createStageLayerCanvas() {
     return layer;
 }
 
-function ensureBrickLayerCanvas() {
-    if (brickLayerCanvas && brickLayerCtx) return;
-    brickLayerCanvas = createStageLayerCanvas();
-    brickLayerCtx = brickLayerCanvas.getContext('2d');
+function markBrickChanged(br) {
+    bricksVersion++;
+    changedBricks.add(br);
 }
 
-function rebuildBrickLayer() {
-    ensureBrickLayerCanvas();
-    brickLayerDirty = false;
-    brickLayerCtx.clearRect(0, 0, W, H);
-    for (const br of bricks) {
-        if (!br.alive) continue;
-        renderBrickBody(brickLayerCtx, br);
+function markAllBricksChanged() {
+    bricksVersion++;
+    brickLayerStale = true;
+    changedBricks.clear();
+}
+
+function updateBrickLayer() {
+    if (!brickLayerCanvas) {
+        brickLayerCanvas = createStageLayerCanvas();
+        brickLayerCtx = brickLayerCanvas.getContext('2d');
     }
+    if (brickLayerStale || changedBricks.size > MAX_BRICK_PATCHES) {
+        brickLayerCtx.clearRect(0, 0, W, H);
+        for (const br of bricks) if (br.alive) renderBrickBody(brickLayerCtx, br);
+    } else {
+        for (const br of changedBricks) patchBrickLayer(br);
+    }
+    brickLayerStale = false;
+    changedBricks.clear();
 }
 
-function syncBrickLayerBrick(br) {
-    if (br) brickLayerDirty = true;
-}
-
-function buildStageIntroSnapshot() {
-    if (threeGameplayRenderer && threeGameplayRenderer.isReady()) return null;
-    const layer = createStageLayerCanvas();
-    const layerCtx = layer.getContext('2d');
-    if (brickLayerCanvas) layerCtx.drawImage(brickLayerCanvas, 0, 0);
-    else renderBricks(layerCtx);
-    return layer;
+// Redraws one brick and everything its glow touches, in the usual order, so the result matches a full rebuild.
+// Whole bricks go to a scratch canvas first; clipping them instead would change their edge smoothing.
+function patchBrickLayer(changed) {
+    const left = Math.floor(changed.x) - BRICK_GLOW_REACH, top = Math.floor(changed.y) - BRICK_GLOW_REACH;
+    const width = Math.ceil(changed.x + changed.w) + BRICK_GLOW_REACH - left;
+    const height = Math.ceil(changed.y + changed.h) + BRICK_GLOW_REACH - top;
+    const pad = Math.ceil(BRICK_W) + BRICK_GLOW_REACH;
+    if (!brickPatchCtx) {
+        const patch = document.createElement('canvas');
+        patch.width = width + pad * 2 + 2;
+        patch.height = height + pad * 2 + 2;
+        brickPatchCtx = patch.getContext('2d');
+    }
+    brickPatchCtx.clearRect(0, 0, brickPatchCtx.canvas.width, brickPatchCtx.canvas.height);
+    brickPatchCtx.save();
+    brickPatchCtx.translate(pad - left, pad - top);
+    for (const br of bricks) {
+        if (br.alive && br.x + br.w + BRICK_GLOW_REACH > left && br.x - BRICK_GLOW_REACH < left + width
+            && br.y + br.h + BRICK_GLOW_REACH > top && br.y - BRICK_GLOW_REACH < top + height) renderBrickBody(brickPatchCtx, br);
+    }
+    brickPatchCtx.restore();
+    brickLayerCtx.clearRect(left, top, width, height);
+    brickLayerCtx.drawImage(brickPatchCtx.canvas, pad, pad, width, height, left, top, width, height);
 }
 
 function loadLevel(idx) {
@@ -1675,6 +1746,8 @@ function loadLevel(idx) {
     impactSlices = [];
     bulletsLeft = getStageBulletCapacity(idx, BULLETS_PER_STAGE) + upgrades.ammo * 3;
     lastDestructionTime = gameplayTimeMs;
+    lowBallMs = 0;
+    resumeHoldMs = 0;
     effects = { widePaddle: 0, fireBall: 0, megaBall: 0 };
     paddle.w = PADDLE_BASE_W;
     paddle.targetW = PADDLE_BASE_W;
@@ -1683,8 +1756,7 @@ function loadLevel(idx) {
     depthPulse = 0;
     shake = { x: 0, y: 0, intensity: 0, kickX: 0, kickY: 0 };
     spawnInitialBall();
-    rebuildBrickLayer();
-    stageIntroBrickSnapshot = buildStageIntroSnapshot();
+    markAllBricksChanged();
 }
 
 // ═══════════════════════════════════════════════════════════════
@@ -1707,7 +1779,6 @@ for (const key of THEME_ORDER) {
     button.style.setProperty('--control-bg', world.bg2);
     button.style.setProperty('--control-accent', world.accent);
     button.addEventListener('click', () => setTheme(key));
-    button.addEventListener('pointermove', updatePointerPosition);
     document.getElementById('theme-controls').append(button);
     nativeThemeButtons.set(key, button);
 }
@@ -1726,6 +1797,7 @@ function syncUiControls() {
     menuControls.hidden = state !== 'MENU';
     pauseControls.hidden = state !== 'PAUSED';
     pauseGameButton.hidden = state !== 'PLAYING';
+    soundButton.hidden = state === 'UPGRADE' || state === 'NAME_INPUT';
     upgradeControls.hidden = state !== 'UPGRADE';
     canvas.inert = ['MENU', 'PAUSED', 'NAME_INPUT', 'UPGRADE'].includes(state);
     if (state === 'MENU' || state === 'RANKING') {
@@ -1758,11 +1830,15 @@ for (const button of upgradeControls.querySelectorAll('[data-upgrade]')) {
 startGameButton.addEventListener('click', () => { ensureAudio(); startGame(); });
 rankingMenuButton.addEventListener('click', () => { state = 'RANKING'; syncUiControls(); });
 pauseGameButton.addEventListener('click', () => { state = 'PAUSED'; syncUiControls(); });
-resumeGameButton.addEventListener('click', () => { state = 'PLAYING'; syncUiControls(); });
+// The pointer that clicked Resume pulls the paddle to mid-screen, so play waits while it moves back.
+resumeGameButton.addEventListener('click', () => { state = 'PLAYING'; resumeHoldMs = RESUME_HOLD_MS; syncUiControls(); });
 quitGameButton.addEventListener('click', () => { quitGame(); syncUiControls(); });
-for (const button of [startGameButton, rankingMenuButton, resumeGameButton, quitGameButton]) {
-    button.addEventListener('pointermove', updatePointerPosition);
-}
+soundButton.addEventListener('click', () => {
+    toggleMute();
+    // Keep Space and Enter for the game unless a menu owns the focus.
+    if (!canvas.inert) canvas.focus({ preventScroll: true });
+});
+syncSoundButton();
 window.addEventListener('storage', event => {
     if (event.key === RANKING_KEY || event.key === null) {
         rankingCache = null;
@@ -1808,7 +1884,8 @@ function updatePointerPosition(event) {
     mouseY = (event.clientY - rect.top) * (H / rect.height);
 }
 
-canvas.addEventListener('pointermove', updatePointerPosition);
+// The window keeps steering when the pointer leaves the field or crosses a button.
+window.addEventListener('pointermove', updatePointerPosition);
 canvas.addEventListener('pointerdown', (event) => {
     updatePointerPosition(event);
     canvas.focus({ preventScroll: true });
@@ -1865,6 +1942,10 @@ document.addEventListener('keydown', e => {
         return;
     }
     if (e.isComposing) return;
+    if ((e.key === 'm' || e.key === 'M') && !e.ctrlKey && !e.metaKey && !e.altKey) {
+        if (!e.repeat) toggleMute();
+        return;
+    }
     // Enter and Space activate native buttons without also issuing game commands.
     if (e.target.closest?.('button') && (e.key === 'Enter' || e.key === ' ')
         && !(e.target === resumeGameButton && e.key === ' ')) {
@@ -1888,8 +1969,8 @@ document.addEventListener('keydown', e => {
         return;
     }
     if (state === 'PLAYING') {
-        if (e.key === 'Escape' || e.key === 'p' || e.key === 'P') { state = 'PAUSED'; syncUiControls(); return; }
-        if (e.key === 'q' || e.key === 'Q') { quitGame(); return; }
+        // Q sits next to the A steering key, so it only pauses here; Q on the pause screen quits.
+        if (['Escape', 'p', 'P', 'q', 'Q'].includes(e.key)) { state = 'PAUSED'; syncUiControls(); return; }
         if (e.key === ' ') { e.preventDefault(); fireBullet(); return; }
     }
     if (state === 'PAUSED') {
@@ -1897,7 +1978,8 @@ document.addEventListener('keydown', e => {
         if (e.key === 'q' || e.key === 'Q') { quitGame(); return; }
     }
     if (state === 'GAME_OVER') {
-        if (e.key === 'Enter' || e.key === ' ') { proceedFromGameOver(); return; }
+        // Focus moves into the name field, where the same key press would submit it empty.
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); proceedFromGameOver(); return; }
     }
     if (state === 'RANKING') {
         if (e.key === 'Enter' || e.key === ' ' || e.key === 'Escape') { state = 'MENU'; return; }
@@ -1925,21 +2007,25 @@ window.addEventListener('blur', pauseForInterruption);
 // ═══════════════════════════════════════════════════════════════
 // ITEM EFFECTS
 // ═══════════════════════════════════════════════════════════════
+function dropItem(x, y, type) {
+    const color = theme.itemColors[type.id] || '#fff';
+    items.push({ x, y, type, color, vy: ITEM_FALL_SPEED, glow: 0 });
+}
+
 function tryDropItem(x, y) {
     if (gameplayRandom() > ITEM_DROP_CHANCE) return;
     let r = gameplayRandom() * TOTAL_ITEM_WEIGHT, acc = 0;
     for (const type of ITEM_TYPES) {
         acc += type.weight;
         if (r < acc) {
-            const color = theme.itemColors[type.id] || '#fff';
-            items.push({ x, y, type, color, vy: ITEM_FALL_SPEED, glow: 0 });
+            dropItem(x, y, type);
             return;
         }
     }
 }
 
 function fireBullet() {
-    if (bulletsLeft <= 0) return;
+    if (bulletsLeft <= 0 || resumeHoldMs > 0) return;
     bulletsLeft--;
     playSound('bullet');
     // Two bullets from paddle edges for wider coverage
@@ -2003,9 +2089,16 @@ function damageBrick(br, { source, nx, ny }) {
     if (destroyed) {
         br.alive = false;
         lastDestructionTime = gameplayTimeMs;
-        tryDropItem(br.x + br.w / 2, br.y + br.h / 2);
     }
-    syncBrickLayerBrick(br);
+    const dropX = br.x + br.w / 2, dropY = br.y + br.h / 2;
+    if (lowBallMs >= LOW_BALL_GUARANTEE_MS) {
+        // Replaces the random roll, so one hit never stacks two items on the same spot.
+        lowBallMs = 0;
+        dropItem(dropX, dropY, ITEM_TYPES.find(type => type.id === 'MULTI_BALL'));
+    } else if (destroyed) {
+        tryDropItem(dropX, dropY);
+    }
+    markBrickChanged(br);
 }
 
 function startGame() {
@@ -2029,6 +2122,15 @@ function nextLevel() {
     level++;
     state = 'STAGE_INTRO'; stageTimerMs = STAGE_INTRO_DURATION_MS;
     loadLevel(level);
+}
+
+function updatePaddle() {
+    const keyboardDirection = Number(pressedKeys.has('arrowright') || pressedKeys.has('d'))
+        - Number(pressedKeys.has('arrowleft') || pressedKeys.has('a'));
+    paddle.w = lerp(paddle.w, paddle.targetW, 0.12);
+    mouseX = clamp(mouseX, paddle.w / 2, W - paddle.w / 2);
+    mouseX = clamp(mouseX + keyboardDirection * PADDLE_KEYBOARD_SPEED, paddle.w / 2, W - paddle.w / 2);
+    paddle.x = mouseX;
 }
 
 function update(stepMs = FIXED_STEP_MS) {
@@ -2075,7 +2177,13 @@ function update(stepMs = FIXED_STEP_MS) {
         return;
     }
     if (state !== 'PLAYING') return;
+    if (resumeHoldMs > 0) {
+        resumeHoldMs -= stepMs;
+        updatePaddle();
+        return;
+    }
     gameplayTimeMs += stepMs;
+    lowBallMs = balls.length <= LOW_BALL_COUNT ? lowBallMs + stepMs : 0;
 
     // Effect timers
     for (const key of Object.keys(effects)) {
@@ -2088,13 +2196,7 @@ function update(stepMs = FIXED_STEP_MS) {
         }
     }
 
-    // Paddle
-    const keyboardDirection = Number(pressedKeys.has('arrowright') || pressedKeys.has('d'))
-        - Number(pressedKeys.has('arrowleft') || pressedKeys.has('a'));
-    paddle.w = lerp(paddle.w, paddle.targetW, 0.12);
-    mouseX = clamp(mouseX, paddle.w / 2, W - paddle.w / 2);
-    mouseX = clamp(mouseX + keyboardDirection * PADDLE_KEYBOARD_SPEED, paddle.w / 2, W - paddle.w / 2);
-    paddle.x = mouseX;
+    updatePaddle();
 
     // Ball speed & mega size
     const speed = currentBallSpeed();
@@ -2431,18 +2533,20 @@ function renderBrickLabel(targetCtx, br) {
     targetCtx.fillText(br.hp, br.x + br.w / 2, br.y + br.h / 2);
 }
 
-function renderBrickLabels(targetCtx = ctx) {
-    for (const br of bricks) {
-        if (!br.alive) continue;
-        renderBrickLabel(targetCtx, br);
+function renderBrickLabels(isShaking) {
+    // A shaken picture would land between pixels and blur, so the digits are drawn live until it settles.
+    if (isShaking) {
+        for (const br of bricks) if (br.alive) renderBrickLabel(ctx, br);
+        return;
     }
-}
-
-function renderBricks(targetCtx = ctx) {
-    for (const br of bricks) {
-        if (!br.alive) continue;
-        renderBrickBody(targetCtx, br);
+    if (brickLabelsVersion !== bricksVersion) {
+        brickLabelCanvas ??= createStageLayerCanvas();
+        const labelCtx = brickLabelCanvas.getContext('2d');
+        labelCtx.clearRect(0, 0, W, H);
+        for (const br of bricks) if (br.alive) renderBrickLabel(labelCtx, br);
+        brickLabelsVersion = bricksVersion;
     }
+    ctx.drawImage(brickLabelCanvas, 0, 0);
 }
 
 function renderBrickFlashes(targetCtx = ctx) {
@@ -2806,13 +2910,13 @@ function renderHUD() {
 
     if (balls.length > 1) {
         ctx.fillStyle = theme.ball; ctx.font = '14px sans-serif'; ctx.textAlign = 'left';
-        ctx.fillText(`BALLS: ${balls.length}`, 18, 40);
+        ctx.fillText(`BALLS: ${balls.length}`, 96, 40);
     }
 
     // Bullet counter
     ctx.fillStyle = bulletsLeft > 0 ? '#ffe04d' : '#666';
     ctx.font = '15px sans-serif'; ctx.textAlign = 'left';
-    ctx.fillText(`🔫 ×${bulletsLeft}`, 18, balls.length > 1 ? 60 : 40);
+    ctx.fillText(`🔫 ×${bulletsLeft}`, 18, 40);
     if (comboDisplay.alpha > 0.05 && comboDisplay.label) {
         ctx.save();
         ctx.globalAlpha = comboDisplay.alpha;
@@ -3395,7 +3499,7 @@ function renderMenuScreen() {
 
     ctx.fillStyle = 'rgba(255,255,255,0.34)';
     ctx.font = '13px sans-serif';
-    ctx.fillText('Mouse / Touch / ← → / A D: Move  |  Click / Space: Shoot  |  ESC / P: Pause  |  Q: Quit', W / 2, H * 0.41);
+    ctx.fillText('Mouse / Touch / ← → / A D: Move  |  Click / Space: Shoot  |  ESC / P: Pause  |  Q twice: Quit  |  M: Mute', W / 2, H * 0.41);
     ctx.fillText('Worlds change visuals, not rules.', W / 2, H * 0.45);
     renderRankingStorageNotice(H * 0.44);
 
@@ -3594,14 +3698,13 @@ function getRenderSnapshot() {
         monolith: { lightAlpha: 0.92, lightScale: 0.14 },
     };
     const gameplayTuning = gameplayThemeTuning[currentThemeKey] || { lightAlpha: 1, lightScale: 0 };
+    const showsPlayfield = state !== 'MENU' && state !== 'RANKING' && state !== 'NAME_INPUT';
     const backgroundRendererReady = !!(threeRenderer && threeRenderer.isReady());
     const gameplayRendererReady = !!(
         backgroundRendererReady
         && threeGameplayRenderer
         && threeGameplayRenderer.isReady()
-        && state !== 'MENU'
-        && state !== 'RANKING'
-        && state !== 'NAME_INPUT'
+        && showsPlayfield
     );
     const overlayRendererReady = !!(threeOverlayRenderer && threeOverlayRenderer.isReady());
     const shakeLayers = resolveShakeLayers({
@@ -3613,16 +3716,19 @@ function getRenderSnapshot() {
         rendererReady: backgroundRendererReady,
         theme,
         effects,
-        balls,
+        balls: showsPlayfield ? balls : [],
         particles,
         impactBursts,
     });
-    const activeBrickBodies = gameplayRendererReady ? collectActiveBrickBodies(bricks).map((brick) => ({
-        ...brick,
-        color: brickColor(brick),
-        lightAlpha: brick.lightAlpha * gameplayTuning.lightAlpha,
-        lightScale: brick.lightScale + gameplayTuning.lightScale,
-    })) : [];
+    if (gameplayRendererReady && brickBodiesVersion !== bricksVersion) {
+        brickBodies = collectActiveBrickBodies(bricks).map((brick) => ({
+            ...brick,
+            color: brickColor(brick),
+            lightAlpha: brick.lightAlpha * gameplayTuning.lightAlpha,
+            lightScale: brick.lightScale + gameplayTuning.lightScale,
+        }));
+        brickBodiesVersion = bricksVersion;
+    }
     const activeBallBodies = gameplayRendererReady ? collectActiveBallBodies(balls, {
         ballRadius: BALL_R,
         megaScale: MEGA_BALL_SCALE,
@@ -3635,19 +3741,20 @@ function getRenderSnapshot() {
     }) : [];
     const gameplayBridge = resolveThreeGameplayBridge({
         rendererReady: gameplayRendererReady,
-        brickBodies: activeBrickBodies,
+        brickBodies,
         ballBodies: activeBallBodies,
     });
+    // Menus still render an empty overlay; skipping it would leave the last game's picture on its canvas.
     const overlayBridge = resolveThreeOverlayBridge({
         rendererReady: overlayRendererReady,
-        bricks,
-        items,
-        bullets,
-        paddle,
+        bricks: showsPlayfield ? bricks : [],
+        items: showsPlayfield ? items : [],
+        bullets: showsPlayfield ? bullets : [],
+        paddle: showsPlayfield ? paddle : null,
         flashAlpha: 0,
         brickStyle: theme.brickStyle,
         brickFlashFrames: BRICK_FLASH_FRAMES,
-        comboDisplay,
+        comboDisplay: showsPlayfield ? comboDisplay : null,
         comboCount: combo,
         theme,
         width: W,
@@ -3674,6 +3781,7 @@ function getRenderSnapshot() {
         overlayShakeY: shakeLayers.overlayY,
         ...effectBridge,
         ...gameplayBridge,
+        bricksVersion,
         ...overlayBridge,
         impactSlices: overlayBridge.useThreeOverlay ? impactSlices : [],
         depthPulse,
@@ -3695,7 +3803,7 @@ function render() {
     const showCursor = state !== 'PLAYING' && state !== 'STAGE_INTRO' && state !== 'STAGE_CLEAR';
     setUiCursorVisible(showCursor);
     const snapshot = getRenderSnapshot();
-    if (!snapshot.useThreeGameplay && brickLayerDirty) rebuildBrickLayer();
+    if (!snapshot.useThreeGameplay && (brickLayerStale || changedBricks.size > 0)) updateBrickLayer();
     const useThreeBackground = snapshot.useThreeEffects;
     const useThreeGameplay = snapshot.useThreeGameplay;
     const useThreeOverlay = snapshot.useThreeOverlay;
@@ -3722,10 +3830,8 @@ function render() {
     } else if (state === 'NAME_INPUT') {
         renderNameInput();
     } else {
-        if (useThreeGameplay) renderBrickLabels();
-        else if (state === 'STAGE_INTRO' && stageIntroBrickSnapshot) ctx.drawImage(stageIntroBrickSnapshot, 0, 0);
-        else if (brickLayerCanvas) ctx.drawImage(brickLayerCanvas, 0, 0);
-        else renderBricks();
+        if (useThreeGameplay) renderBrickLabels(snapshot.worldShakeX !== 0 || snapshot.worldShakeY !== 0);
+        else ctx.drawImage(brickLayerCanvas, 0, 0);
         renderBrickFlashes();
         renderItems();
         renderBullets();
@@ -3739,6 +3845,7 @@ function render() {
         else if (state === 'STAGE_INTRO') renderStageIntro();
         else if (state === 'STAGE_CLEAR') renderStageClear();
         else if (state === 'GAME_OVER') renderGameOver();
+        else if (resumeHoldMs > 0) neonText('READY', W / 2, H * 0.62, 48, theme.text3, 20);
     }
     ctx.restore();
 
@@ -3748,6 +3855,23 @@ function render() {
 // ═══════════════════════════════════════════════════════════════
 // GAME LOOP
 // ═══════════════════════════════════════════════════════════════
+// Same condition as the compact menu in style.css, which covers every canvas with an opaque background.
+const compactLayout = matchMedia('(max-width: 1100px), (max-height: 825px)');
+
+let drawnState = null;
+// Resizing clears the WebGL canvases and losing a context hides one, so both need a frame at once.
+let mustRedraw = false;
+for (const type of ['resize', 'webglcontextlost']) {
+    window.addEventListener(type, () => { mustRedraw = true; }, { capture: true });
+}
+
+function needsRender() {
+    if (mustRedraw || state !== drawnState) return true;
+    if (state === 'MENU' && compactLayout.matches) return false;
+    // Fast displays ask for frames between simulation steps; nothing has moved in those.
+    return fixedClock.steps > 0;
+}
+
 function loop(timestamp) {
     if (document.hidden) {
         fixedClock = { lastTimestamp: null, accumulatorMs: 0 };
@@ -3766,7 +3890,11 @@ function loop(timestamp) {
     for (let step = 0; step < fixedClock.steps; step++) {
         update(FIXED_STEP_MS);
     }
-    render();
+    if (needsRender()) {
+        render();
+        drawnState = state;
+        mustRedraw = false;
+    }
     requestAnimationFrame(loop);
 }
 

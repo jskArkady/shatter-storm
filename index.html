@@ -26,10 +26,13 @@
                 <button id="start-game" type="button">Start game</button>
                 <button id="show-ranking" type="button">Ranking</button>
             </div>
-            <p class="compact-menu-help">Move: mouse, touch, ← → or A / D. Shoot: click or Space. Pause: P / Escape or the Pause button.</p>
+            <p class="compact-menu-help">Move: mouse, touch, ← → or A / D. Shoot: click or Space. Pause: P / Escape or the Pause button. Quit: Q twice. Mute: M or the speaker button.</p>
             <p id="menu-notice" class="compact-menu-help" role="status"></p>
             <div id="theme-controls" role="group" aria-label="Choose a world"></div>
+            <h2 class="compact-menu-heading">Items</h2>
+            <ul id="item-help"></ul>
         </nav>
+        <button id="toggle-sound" class="game-control" type="button" aria-label="Mute sound" aria-pressed="false" title="Mute (M)">🔊</button>
         <button id="pause-game" class="game-control" type="button" hidden>Pause</button>
         <nav id="pause-controls" aria-label="Paused game" hidden>
             <h2 class="compact-menu-heading">Paused</h2>
@@ -44,7 +47,7 @@
             <p>Choose one. Upgrades stack until this run ends.</p>
             <button type="button" data-upgrade="ammo"><strong>Extra ammo</strong><span>+3 shots at the start of every next stage</span></button>
             <button type="button" data-upgrade="fire"><strong>Longer fire</strong><span>+2 seconds to every fire ball pickup</span></button>
-            <button type="button" data-upgrade="multi"><strong>More balls</strong><span>+3 balls per multi ball pickup (300 total max)</span></button>
+            <button type="button" data-upgrade="multi"><strong>More balls</strong><span>+3 balls per multi ball pickup (200 total max)</span></button>
         </div>
     </section>
     <section id="name-entry" role="dialog" aria-modal="true" aria-labelledby="name-title" hidden>

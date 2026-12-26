@@ -110,6 +110,168 @@ test('desktop native controls align with the canvas menu and pause targets do no
     assert.equal((await snapshot(page)).state, 'PLAYING');
 });
 
+test('one Q only pauses the run and a second Q quits it', { timeout: 60000 }, async t => {
+    const page = await createGamePage(t);
+    if (!page) return;
+    await startGame(page);
+    await page.keyboard.down('q');
+    await page.keyboard.down('q');
+    assert.equal((await snapshot(page)).state, 'PAUSED', 'holding Q must not quit');
+    await page.keyboard.up('q');
+    await page.keyboard.press('p');
+    assert.equal((await snapshot(page)).state, 'PLAYING');
+    await page.keyboard.press('q');
+    await page.keyboard.press('q');
+    assert.equal((await snapshot(page)).state, 'GAME_OVER');
+});
+
+test('the Resume button holds play for a second while the paddle returns to the pointer', { timeout: 60000 }, async t => {
+    const page = await createGamePage(t);
+    if (!page) return;
+    await startGame(page);
+    await page.keyboard.press('p');
+    await step(page, 0);
+    await page.getByRole('button', { name: 'Resume', exact: true }).click();
+    const resumed = await snapshot(page);
+    const field = await page.locator('#game').boundingBox();
+    await page.mouse.move(field.x + field.width * 0.2, field.y + field.height * 0.9);
+    await page.keyboard.press('Space');
+    await step(page, 50);
+    const held = await snapshot(page);
+    assert.ok(Math.abs(held.paddle.x - 320) < 2);
+    assert.deepEqual(held.balls, resumed.balls);
+    assert.equal(held.bulletsLeft, resumed.bulletsLeft);
+    assert.equal(held.gameplayTimeMs, resumed.gameplayTimeMs);
+    await step(page, 15);
+    assert.notDeepEqual((await snapshot(page)).balls, resumed.balls);
+});
+
+test('game buttons stay off the paddle track and never block steering', { timeout: 60000 }, async t => {
+    const page = await createGamePage(t);
+    if (!page) return;
+    await startGame(page);
+    for (const [width, height] of [[1920, 969], [1440, 789], [1366, 650], [1024, 768], [1180, 820], [1101, 826], [1280, 850], [1200, 800], [1512, 982], [844, 390], [390, 844]]) {
+        await page.setViewportSize({ width, height });
+        const field = await page.locator('#game').boundingBox();
+        const paddleTop = field.y + field.height * 1145 / 1200;
+        for (const id of ['pause-game', 'toggle-sound']) {
+            const box = await page.locator('#' + id).boundingBox();
+            const overlapsTrack = box.y + box.height > paddleTop && box.y < field.y + field.height
+                && box.x < field.x + field.width && box.x + box.width > field.x;
+            assert.equal(overlapsTrack, false, `${id} covers the paddle track at ${width}x${height}`);
+            const scale = field.width / 1600;
+            const coversLives = box.x < field.x + 1582 * scale && box.x + box.width > field.x + 1510 * scale
+                && box.y < field.y + 34 * scale && box.y + box.height > field.y + 14 * scale;
+            assert.equal(coversLives, false, `${id} covers the lives at ${width}x${height}`);
+            assert.ok(box.width >= 44 && box.height >= 44 && box.x >= 0 && box.x + box.width <= width);
+            await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+            await step(page, 1);
+            const expected = Math.min(1520, (box.x + box.width / 2 - field.x) * 1600 / field.width);
+            assert.ok(Math.abs((await snapshot(page)).paddle.x - expected) < 2, `${id} stops the paddle at ${width}x${height}`);
+        }
+    }
+});
+
+test('mute works from the button and the M key, survives a reload, and leaves typed names alone', { timeout: 60000 }, async t => {
+    const page = await createGamePage(t);
+    if (!page) return;
+    const sound = page.getByRole('button', { name: 'Mute sound', exact: true });
+    assert.equal(await sound.getAttribute('aria-pressed'), 'false');
+    await startGame(page);
+    await sound.click();
+    assert.equal((await snapshot(page)).isMuted, true);
+    const ammo = (await snapshot(page)).bulletsLeft;
+    await page.keyboard.press('Space');
+    assert.equal((await snapshot(page)).bulletsLeft, ammo - 1, 'Space must keep shooting after the button was used');
+    await page.keyboard.press('p');
+    await step(page, 0);
+    await sound.click();
+    assert.equal((await snapshot(page)).isMuted, false, 'the small-window pause screen must not cover the button');
+    await sound.click();
+    await page.reload();
+    await page.waitForFunction(() => !!globalThis.gameTest);
+    assert.equal(await sound.getAttribute('aria-pressed'), 'true');
+    await page.keyboard.press('m');
+    assert.equal((await snapshot(page)).isMuted, false);
+    await startGame(page);
+    await enterNameScreen(page);
+    await page.locator('#player-name').pressSequentially('Mmm');
+    assert.equal((await snapshot(page)).isMuted, false);
+    assert.equal(await sound.isVisible(), false);
+});
+
+test('small windows explain every item in the menu', { timeout: 60000 }, async t => {
+    const page = await createGamePage(t, { touch: true });
+    if (!page) return;
+    assert.equal(await page.locator('#item-help li').count(), 4);
+    for (const name of ['MULTI BALL', 'WIDE PADDLE', 'FIRE BALL', 'MEGA BALL']) {
+        assert.equal(await page.locator('#item-help').getByText(name).isVisible(), true);
+    }
+    await page.setViewportSize({ width: 1920, height: 969 });
+    assert.equal(await page.locator('#item-help').isVisible(), false);
+});
+
+test('WebGL hits keep layers aligned and finished games leave nothing on later screens', { timeout: 60000 }, async t => {
+    const page = await createGamePage(t, { webgl: true, reducedMotion: 'no-preference' });
+    if (!page) return;
+    assert.equal(await page.evaluate(() => gameTest.visuals().leftovers), 0, 'the first menu must not show a paddle glow');
+    await page.locator('[data-theme="monolith"]').click();
+    await page.locator('#start-game').click();
+    await page.evaluate(() => { gameTest.finishIntro(); gameTest.hitBrickAtCombo(4); gameTest.randomScenario(); });
+    assert.ok((await snapshot(page)).depthPulse > 0);
+    const playing = await page.evaluate(() => gameTest.visuals());
+    assert.deepEqual(playing.layerScales, [1, 1]);
+    assert.ok(playing.leftovers > 3);
+    await enterNameScreen(page);
+    await page.locator('#skip-name').click();
+    await step(page, 0);
+    for (const state of ['RANKING', 'MENU']) {
+        assert.equal((await snapshot(page)).state, state);
+        assert.equal(await page.evaluate(() => gameTest.visuals().leftovers), 0, `${state} must be clean`);
+        await page.keyboard.press('Enter');
+        await step(page, 0);
+    }
+});
+
+test('WebGL draws a full stage in a few batches and refreshes them after hits, worlds and stages', { timeout: 60000 }, async t => {
+    const page = await createGamePage(t, { webgl: true });
+    if (!page) return;
+    await startGame(page);
+    const load = () => page.evaluate(() => gameTest.webglLoad());
+    await page.evaluate(() => { gameTest.loadStage(10); gameTest.grantItem('MULTI_BALL'); gameTest.visualNoise(); gameTest.step(5); });
+    const full = await load();
+    assert.equal(full.living, 1482);
+    assert.deepEqual([full.drawn, full.lights], [1482, 1482]);
+    assert.ok(full.calls.every(count => count <= 12), `draw calls per layer: ${full.calls}`);
+    await page.evaluate(() => gameTest.destroyBrick());
+    const hit = await load();
+    assert.deepEqual([hit.living, hit.drawn, hit.lights], [1481, 1481, 1481]);
+    await page.evaluate(() => gameTest.pickTheme('biomech'));
+    assert.notDeepEqual((await load()).firstColor, hit.firstColor);
+    await page.evaluate(() => gameTest.loadStage(1));
+    assert.equal((await load()).drawn, 760);
+});
+
+test('the loop draws once per simulation step and stops behind the opaque small-window menu', { timeout: 60000 }, async t => {
+    const page = await createGamePage(t);
+    if (!page) return;
+    const frames = (from, hz) => page.evaluate(times => gameTest.countFrames(times), Array.from({ length: hz }, (_, i) => from + i * 1000 / hz));
+    await page.evaluate(() => gameTest.countFrames([9990]));
+    assert.equal(await frames(10000, 60), 0, 'the small-window menu covers every canvas');
+    const sameInstant = () => page.evaluate(() => gameTest.countFrames([12000, 12000]) + gameTest.countFrames([12000]));
+    await page.evaluate(() => { gameTest.countFrames([12000]); document.getElementById('start-game').click(); });
+    assert.equal(await sameInstant(), 1, 'a new screen is drawn even without a simulation step');
+    await page.evaluate(() => window.dispatchEvent(new Event('resize')));
+    assert.equal(await sameInstant(), 1, 'a resize clears the canvases and needs a frame');
+    await page.reload();
+    await page.waitForFunction(() => !!globalThis.gameTest);
+    await page.setViewportSize({ width: 1920, height: 969 });
+    assert.ok(await frames(20000, 60) >= 58, 'the large menu is drawn on the canvas');
+    await startGame(page);
+    const fast = await frames(30000, 144);
+    assert.ok(fast >= 58 && fast <= 61, `144 Hz display drew ${fast} frames`);
+});
+
 for (const reducedMotion of ['reduce', 'no-preference']) {
     test(`combo impacts respect reduced motion: ${reducedMotion}`, { timeout: 60000 }, async t => {
         const page = await createGamePage(t, { reducedMotion });
@@ -223,6 +385,20 @@ test('keyboard play, pause, quit, native name registration, ranking and menu wor
     assert.equal(await page.locator('#name-entry').isVisible(), false);
     await page.keyboard.press('Enter');
     assert.equal((await snapshot(page)).state, 'MENU');
+});
+
+test('the Enter that opens the name form does not submit it empty', { timeout: 60000 }, async t => {
+    const page = await createGamePage(t);
+    if (!page) return;
+    await startGame(page);
+    await page.evaluate(() => {
+        window.invalidEvents = 0;
+        document.getElementById('player-name').addEventListener('invalid', () => { window.invalidEvents++; });
+    });
+    await enterNameScreen(page);
+    assert.equal(await page.evaluate(() => window.invalidEvents), 0);
+    await page.locator('#player-name').press('Enter');
+    assert.equal(await page.evaluate(() => window.invalidEvents), 1, 'a deliberate empty submit still warns');
 });
 
 test('typing gameplay keys and composing a name cannot trigger game commands', { timeout: 60000 }, async t => {
@@ -367,6 +543,30 @@ test('cleanup support respects pause and waits between ammo refills', { timeout:
     assert.equal((await snapshot(page)).bulletsLeft, 0);
 });
 
+test('eight seconds with few balls makes the next brick hit drop one multi ball', { timeout: 60000 }, async t => {
+    const page = await createGamePage(t);
+    if (!page) return;
+    await startGame(page);
+    // The 8 HP brick survives every hit, so a drop can only come from the guarantee.
+    const hitBrick = async () => {
+        await page.evaluate(() => gameTest.shootAtBrick());
+        await step(page);
+        return (await snapshot(page)).items;
+    };
+    await page.evaluate(() => { gameTest.setupScenario({ hp: 8, lowBall: 7900 }); gameTest.parkBall(5); });
+    assert.deepEqual(await hitBrick(), []);
+    await page.keyboard.press('p');
+    await step(page, 600);
+    await page.keyboard.press('p');
+    assert.deepEqual(await hitBrick(), [], 'pausing must not advance the timer');
+    await step(page, 5);
+    assert.deepEqual(await hitBrick(), ['MULTI_BALL']);
+    assert.deepEqual(await hitBrick(), ['MULTI_BALL'], 'the timer restarts after a drop');
+    await page.evaluate(() => { gameTest.setupScenario({ hp: 8, lowBall: 7900 }); gameTest.parkBall(6); });
+    await step(page, 10);
+    assert.deepEqual(await hitBrick(), [], 'more than five balls resets the timer');
+});
+
 test('piercing contact hits once and ball versus bullet scoring stays distinct', { timeout: 60000 }, async t => {
     const page = await createGamePage(t);
     if (!page) return;
@@ -404,7 +604,7 @@ test('item effects expire, wide paddle resets, and multiball remains capped', { 
         gameTest.grantItem('WIDE_PADDLE'); gameTest.grantItem('FIRE_BALL'); gameTest.grantItem('MEGA_BALL');
         for (let i = 0; i < 25; i++) gameTest.grantItem('MULTI_BALL');
     });
-    assert.equal((await snapshot(page)).balls.length, 300);
+    assert.equal((await snapshot(page)).balls.length, 200);
     await page.evaluate(() => gameTest.parkBall());
     // Keep the ball away from the bricks and paddle while timers advance normally.
     for (let i = 0; i < 11; i++) {
@@ -421,8 +621,8 @@ test('canvas brick updates coalesce until render and visual randomness cannot al
     if (!page) return;
     await startGame(page);
     await page.evaluate(() => gameTest.setupScenario({ hp: 8 }));
-    assert.equal(await page.evaluate(() => gameTest.countRebuilds('hits')), 1);
-    assert.equal(await page.evaluate(() => gameTest.countRebuilds('none')), 0);
+    assert.equal(await page.evaluate(() => gameTest.countLayerUpdates('hits')), 1);
+    assert.equal(await page.evaluate(() => gameTest.countLayerUpdates('none')), 0);
     await page.evaluate(() => gameTest.restart());
     const first = await page.evaluate(() => gameTest.randomScenario());
     await page.evaluate(() => { gameTest.restart(); gameTest.visualNoise(); });

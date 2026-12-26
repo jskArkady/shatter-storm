@@ -25,7 +25,7 @@ const {
     LineSegments,
     Mesh,
     MeshBasicMaterial,
-    Object3D,
+    NormalBlending,
     OrthographicCamera,
     PlaneGeometry,
     Points,
@@ -69,6 +69,84 @@ function installDisplaySizing(target) {
         target.resizeObserver.observe(target.canvas);
     }
     window.addEventListener('resize', resize);
+}
+
+const colorCache = new Map();
+function parseColor(style) {
+    let color = colorCache.get(style);
+    if (!color) {
+        color = new Color(style);
+        colorCache.set(style, color);
+    }
+    return color;
+}
+
+// Draws every quad of one texture in a single call. Each quad keeps its own color, opacity, size and rotation,
+// so the result matches one Sprite per quad.
+class SpriteBatch {
+    constructor({ parent, texture, capacity, z, blending = AdditiveBlending }) {
+        this.capacity = capacity;
+        this.count = 0;
+        this.position = new BufferAttribute(new Float32Array(capacity * 12), 3);
+        this.color = new BufferAttribute(new Float32Array(capacity * 16), 4);
+        const uv = new Float32Array(capacity * 8);
+        const index = new Uint16Array(capacity * 6);
+        for (let i = 0; i < capacity; i++) {
+            uv.set([0, 0, 1, 0, 1, 1, 0, 1], i * 8);
+            index.set([0, 1, 2, 0, 2, 3].map(corner => i * 4 + corner), i * 6);
+        }
+        const geometry = new BufferGeometry();
+        geometry.setAttribute('position', this.position);
+        geometry.setAttribute('color', this.color);
+        geometry.setAttribute('uv', new BufferAttribute(uv, 2));
+        geometry.setIndex(new BufferAttribute(index, 1));
+        this.mesh = new Mesh(geometry, new MeshBasicMaterial({
+            map: texture,
+            vertexColors: true,
+            transparent: true,
+            blending,
+            depthWrite: false,
+        }));
+        this.mesh.position.z = z;
+        this.mesh.frustumCulled = false;
+        this.mesh.visible = false;
+        parent.add(this.mesh);
+    }
+
+    begin() {
+        this.count = 0;
+    }
+
+    add(x, y, width, height, style, opacity, rotation = 0) {
+        if (this.count >= this.capacity) return;
+        const { r, g, b } = parseColor(style);
+        const cos = Math.cos(rotation) / 2, sin = Math.sin(rotation) / 2;
+        const wx = width * cos, wy = width * sin, hx = -height * sin, hy = height * cos;
+        const position = this.position.array, color = this.color.array;
+        let p = this.count * 12, c = this.count * 16;
+        for (let corner = 0; corner < 4; corner++) {
+            const right = corner === 1 || corner === 2 ? 1 : -1;
+            const up = corner >= 2 ? 1 : -1;
+            position[p++] = x + right * wx + up * hx;
+            position[p++] = y + right * wy + up * hy;
+            position[p++] = 0;
+            color[c++] = r;
+            color[c++] = g;
+            color[c++] = b;
+            color[c++] = opacity;
+        }
+        this.count++;
+    }
+
+    end() {
+        this.mesh.visible = this.count > 0;
+        this.mesh.geometry.setDrawRange(0, this.count * 6);
+        for (const attribute of [this.position, this.color]) {
+            attribute.clearUpdateRanges();
+            attribute.addUpdateRange(0, this.count * 4 * attribute.itemSize);
+            attribute.needsUpdate = this.count > 0;
+        }
+    }
 }
 
 function createLineMaterial(color, opacity = 0.22) {
@@ -1006,13 +1084,13 @@ function getBackgroundThemeProfile(themeKey) {
 function getGameplayThemeProfile(themeKey) {
     switch (themeKey) {
         case 'diorama':
-            return { depthX: 7, depthY: 9, depthScale: 1.08, depthOpacity: 0.3, depthTint: 0.42, pulseScale: 0.05, lightBoost: 0.18 };
+            return { depthX: 7, depthY: 9, depthScale: 1.08, depthOpacity: 0.3, depthTint: 0.42, lightBoost: 0.18 };
         case 'biomech':
-            return { depthX: 6, depthY: 7, depthScale: 1.12, depthOpacity: 0.28, depthTint: 0.36, pulseScale: 0.045, lightBoost: 0.14 };
+            return { depthX: 6, depthY: 7, depthScale: 1.12, depthOpacity: 0.28, depthTint: 0.36, lightBoost: 0.14 };
         case 'monolith':
-            return { depthX: 10, depthY: 14, depthScale: 1.16, depthOpacity: 0.38, depthTint: 0.28, pulseScale: 0.065, lightBoost: 0.08 };
+            return { depthX: 10, depthY: 14, depthScale: 1.16, depthOpacity: 0.38, depthTint: 0.28, lightBoost: 0.08 };
         default:
-            return { depthX: 4, depthY: 5, depthScale: 1.04, depthOpacity: 0.16, depthTint: 0.34, pulseScale: 0.02, lightBoost: 0 };
+            return { depthX: 4, depthY: 5, depthScale: 1.04, depthOpacity: 0.16, depthTint: 0.34, lightBoost: 0 };
     }
 }
 
@@ -1085,49 +1163,22 @@ class ShatterThreeBackgroundRenderer {
 
         this.particleTexture = createParticleTexture();
         this.ringTexture = createRingTexture();
-        this.particleSprites = Array.from({ length: this.maxParticles }, () => {
-            const sprite = new Sprite(new SpriteMaterial({
-                map: this.particleTexture,
-                color: '#ffffff',
-                transparent: true,
-                opacity: 0,
-                blending: AdditiveBlending,
-                depthWrite: false,
-            }));
-            sprite.visible = false;
-            sprite.position.z = 120;
-            this.effectsRoot.add(sprite);
-            return sprite;
+        this.particleBatch = new SpriteBatch({
+            parent: this.effectsRoot, texture: this.particleTexture, capacity: this.maxParticles, z: 120,
+        });
+        this.impactBatch = new SpriteBatch({
+            parent: this.effectsRoot, texture: this.ringTexture, capacity: this.maxImpactBursts, z: 110,
         });
 
-        this.trailLines = Array.from({ length: this.maxTrails }, () => {
-            const geometry = new BufferGeometry();
-            geometry.setAttribute(
-                'position',
-                new BufferAttribute(new Float32Array(this.maxTrailPoints * 3), 3),
-            );
-            geometry.setDrawRange(0, 0);
-            const line = new Line(geometry, createLineMaterial('#ffffff', 0.24));
-            line.visible = false;
-            line.position.z = 90;
-            this.effectsRoot.add(line);
-            return line;
-        });
-
-        this.impactSprites = Array.from({ length: this.maxImpactBursts }, () => {
-            const sprite = new Sprite(new SpriteMaterial({
-                map: this.ringTexture,
-                color: '#ffffff',
-                transparent: true,
-                opacity: 0,
-                blending: AdditiveBlending,
-                depthWrite: false,
-            }));
-            sprite.visible = false;
-            sprite.position.z = 110;
-            this.effectsRoot.add(sprite);
-            return sprite;
-        });
+        // Every trail shares one color, so all of them fit in one set of line segments.
+        const trailGeometry = new BufferGeometry();
+        this.trailPosition = new BufferAttribute(new Float32Array(this.maxTrails * (this.maxTrailPoints - 1) * 6), 3);
+        trailGeometry.setAttribute('position', this.trailPosition);
+        this.trailLines = new LineSegments(trailGeometry, createLineMaterial('#ffffff', 0.24));
+        this.trailLines.position.z = 90;
+        this.trailLines.frustumCulled = false;
+        this.trailLines.visible = false;
+        this.effectsRoot.add(this.trailLines);
 
         this.activeThemeKey = null;
         this.ready = true;
@@ -1156,11 +1207,6 @@ class ShatterThreeBackgroundRenderer {
     }
 
     updateParticles(snapshot) {
-        if (!snapshot.useThreeEffects) {
-            for (const sprite of this.particleSprites) sprite.visible = false;
-            return;
-        }
-
         const styleScale = {
             chip: [1.4, 0.62],
             bubble: [1.2, 1.2],
@@ -1173,32 +1219,24 @@ class ShatterThreeBackgroundRenderer {
             spark: [1.0, 1.0],
         };
         const [sx, sy] = styleScale[snapshot.particleStyle] || styleScale.spark;
-        const activeCount = Math.min(snapshot.particles.length, this.particleSprites.length);
 
-        for (let i = 0; i < activeCount; i++) {
-            const particle = snapshot.particles[i];
-            const sprite = this.particleSprites[i];
+        this.particleBatch.begin();
+        snapshot.particles.forEach((particle, i) => {
             const baseScale = particle.size * (2.6 + particle.life * 1.8);
-            sprite.visible = true;
-            sprite.position.x = this.toSceneX(particle.x);
-            sprite.position.y = this.toSceneY(particle.y);
-            sprite.material.color.set(particle.color);
-            sprite.material.opacity = clamp(particle.life * 0.92, 0, 0.95);
-            sprite.material.rotation = snapshot.time * 0.7 + i * 0.17;
-            sprite.scale.set(baseScale * sx, baseScale * sy, 1);
-        }
-
-        for (let i = activeCount; i < this.particleSprites.length; i++) {
-            this.particleSprites[i].visible = false;
-        }
+            this.particleBatch.add(
+                this.toSceneX(particle.x),
+                this.toSceneY(particle.y),
+                baseScale * sx,
+                baseScale * sy,
+                particle.color,
+                clamp(particle.life * 0.92, 0, 0.95),
+                snapshot.time * 0.7 + i * 0.17,
+            );
+        });
+        this.particleBatch.end();
     }
 
     updateTrails(snapshot) {
-        if (!snapshot.useThreeEffects) {
-            for (const trailLine of this.trailLines) trailLine.visible = false;
-            return;
-        }
-
         const trailOpacity = {
             vector: 0.28,
             bubbleWake: 0.2,
@@ -1215,64 +1253,42 @@ class ShatterThreeBackgroundRenderer {
             : snapshot.effectFlags.fireBall
                 ? snapshot.themeColors.fireBall
                 : snapshot.themeColors.ballGlow;
-        const opacity = trailOpacity[snapshot.trailStyle] ?? 0.26;
-        const activeCount = Math.min(snapshot.balls.length, this.trailLines.length);
-
-        for (let i = 0; i < activeCount; i++) {
-            const ball = snapshot.balls[i];
-            const trailLine = this.trailLines[i];
-            const trail = ball.trail || [];
-            const pointCount = Math.min(trail.length, this.maxTrailPoints);
-            if (pointCount < 2) {
-                trailLine.visible = false;
-                continue;
+        const positions = this.trailPosition.array;
+        const trailCount = Math.min(snapshot.balls.length, this.maxTrails);
+        let offset = 0;
+        for (let i = 0; i < trailCount; i++) {
+            const trail = snapshot.balls[i].trail || [];
+            for (let j = Math.max(1, trail.length - this.maxTrailPoints + 1); j < trail.length; j++) {
+                for (const point of [trail[j - 1], trail[j]]) {
+                    positions[offset++] = this.toSceneX(point.x);
+                    positions[offset++] = this.toSceneY(point.y);
+                    positions[offset++] = 0;
+                }
             }
-
-            const positions = trailLine.geometry.attributes.position.array;
-            trailLine.visible = true;
-            trailLine.material.color.set(trailColor);
-            trailLine.material.opacity = opacity;
-            trailLine.material.transparent = true;
-
-            for (let j = 0; j < pointCount; j++) {
-                const point = trail[trail.length - pointCount + j];
-                positions[j * 3] = this.toSceneX(point.x);
-                positions[j * 3 + 1] = this.toSceneY(point.y);
-                positions[j * 3 + 2] = 0;
-            }
-            trailLine.geometry.setDrawRange(0, pointCount);
-            trailLine.geometry.attributes.position.needsUpdate = true;
         }
-
-        for (let i = activeCount; i < this.trailLines.length; i++) {
-            this.trailLines[i].visible = false;
-        }
+        this.trailLines.visible = offset > 0;
+        this.trailLines.material.color.copy(parseColor(trailColor));
+        this.trailLines.material.opacity = trailOpacity[snapshot.trailStyle] ?? 0.26;
+        this.trailLines.geometry.setDrawRange(0, offset / 3);
+        this.trailPosition.clearUpdateRanges();
+        this.trailPosition.addUpdateRange(0, offset);
+        this.trailPosition.needsUpdate = offset > 0;
     }
 
     updateImpactBursts(snapshot) {
-        if (!snapshot.useThreeEffects) {
-            for (const sprite of this.impactSprites) sprite.visible = false;
-            return;
+        this.impactBatch.begin();
+        for (const burst of snapshot.impactBursts) {
+            const diameter = burst.baseRadius * (1.6 + (1 - burst.life) * 2.8) * 2;
+            this.impactBatch.add(
+                this.toSceneX(burst.x),
+                this.toSceneY(burst.y),
+                diameter,
+                diameter,
+                burst.color,
+                clamp(burst.life * 0.72, 0, 0.82),
+            );
         }
-
-        const activeCount = Math.min(snapshot.impactBursts.length, this.impactSprites.length);
-
-        for (let i = 0; i < activeCount; i++) {
-            const burst = snapshot.impactBursts[i];
-            const sprite = this.impactSprites[i];
-            const progress = 1 - burst.life;
-            const diameter = burst.baseRadius * (1.6 + progress * 2.8) * 2;
-            sprite.visible = true;
-            sprite.position.x = this.toSceneX(burst.x);
-            sprite.position.y = this.toSceneY(burst.y);
-            sprite.material.color.set(burst.color);
-            sprite.material.opacity = clamp(burst.life * 0.72, 0, 0.82);
-            sprite.scale.set(diameter, diameter, 1);
-        }
-
-        for (let i = activeCount; i < this.impactSprites.length; i++) {
-            this.impactSprites[i].visible = false;
-        }
+        this.impactBatch.end();
     }
 
     updateEffects(snapshot) {
@@ -1311,9 +1327,8 @@ class ShatterThreeGameplayRenderer {
         this.maxBalls = maxBalls;
         this.activeBrickStyle = null;
         this.activeThemeKey = null;
-        this.dummy = new Object3D();
-        this.instanceColor = new Color('#ffffff');
         this.depthColor = new Color('#000000');
+        this.drawnBricksVersion = null;
         this.brickTextureCache = {};
 
         if (!canvas) return;
@@ -1359,48 +1374,14 @@ class ShatterThreeGameplayRenderer {
         this.brickMesh.count = 0;
         this.gameplayRoot.add(this.brickMesh);
 
-        this.brickLightSprites = Array.from({ length: this.maxBricks }, () => {
-            const sprite = new Sprite(new SpriteMaterial({
-                map: this.glowTexture,
-                color: '#ffffff',
-                transparent: true,
-                opacity: 0,
-                blending: AdditiveBlending,
-                depthWrite: false,
-            }));
-            sprite.visible = false;
-            sprite.position.z = 22;
-            this.gameplayRoot.add(sprite);
-            return sprite;
+        this.brickLightBatch = new SpriteBatch({
+            parent: this.gameplayRoot, texture: this.glowTexture, capacity: this.maxBricks, z: 22,
         });
-
-        this.ballGlowSprites = Array.from({ length: this.maxBalls }, () => {
-            const sprite = new Sprite(new SpriteMaterial({
-                map: this.glowTexture,
-                color: '#ffffff',
-                transparent: true,
-                opacity: 0,
-                blending: AdditiveBlending,
-                depthWrite: false,
-            }));
-            sprite.visible = false;
-            sprite.position.z = 42;
-            this.gameplayRoot.add(sprite);
-            return sprite;
+        this.ballGlowBatch = new SpriteBatch({
+            parent: this.gameplayRoot, texture: this.glowTexture, capacity: this.maxBalls, z: 42,
         });
-
-        this.ballCoreSprites = Array.from({ length: this.maxBalls }, () => {
-            const sprite = new Sprite(new SpriteMaterial({
-                map: this.glowTexture,
-                color: '#ffffff',
-                transparent: true,
-                opacity: 0,
-                depthWrite: false,
-            }));
-            sprite.visible = false;
-            sprite.position.z = 48;
-            this.gameplayRoot.add(sprite);
-            return sprite;
+        this.ballCoreBatch = new SpriteBatch({
+            parent: this.gameplayRoot, texture: this.glowTexture, capacity: this.maxBalls, z: 48, blending: NormalBlending,
         });
 
         this.ready = true;
@@ -1430,6 +1411,19 @@ class ShatterThreeGameplayRenderer {
         this.brickDepthMaterial.needsUpdate = true;
     }
 
+    placeBrick(mesh, index, x, y, z, width, height) {
+        const matrix = mesh.instanceMatrix.array;
+        const offset = index * 16;
+        matrix.fill(0, offset, offset + 16);
+        matrix[offset] = width;
+        matrix[offset + 5] = height;
+        matrix[offset + 10] = 1;
+        matrix[offset + 12] = x;
+        matrix[offset + 13] = y;
+        matrix[offset + 14] = z;
+        matrix[offset + 15] = 1;
+    }
+
     updateBricks(snapshot) {
         const profile = getGameplayThemeProfile(snapshot.themeKey);
         const useDepthMesh = isBrickDepthMeshEnabled(snapshot.themeKey);
@@ -1437,31 +1431,37 @@ class ShatterThreeGameplayRenderer {
         this.brickDepthMaterial.opacity = useDepthMesh
             ? profile.depthOpacity + (snapshot.depthPulse ?? 0) * 0.22
             : 0;
+        // Bricks never move, so their buffers stay valid until one is hit, a stage loads or the world changes.
+        if (snapshot.bricksVersion === this.drawnBricksVersion) return;
+        this.drawnBricksVersion = snapshot.bricksVersion;
 
+        this.brickLightBatch.begin();
         for (let i = 0; i < activeCount; i++) {
             const brick = snapshot.brickBodies[i];
-            this.dummy.position.set(
-                this.toSceneX(brick.x + brick.width / 2),
-                this.toSceneY(brick.y + brick.height / 2),
-                32,
-            );
-            this.dummy.scale.set(brick.width, brick.height, 1);
-            this.dummy.updateMatrix();
-            this.brickMesh.setMatrixAt(i, this.dummy.matrix);
-            this.brickMesh.setColorAt(i, this.instanceColor.set(brick.color));
+            const x = this.toSceneX(brick.x + brick.width / 2);
+            const y = this.toSceneY(brick.y + brick.height / 2);
+            const color = parseColor(brick.color);
+            this.placeBrick(this.brickMesh, i, x, y, 32, brick.width, brick.height);
+            this.brickMesh.setColorAt(i, color);
 
             if (useDepthMesh) {
-                this.dummy.position.set(
-                    this.toSceneX(brick.x + brick.width / 2) + profile.depthX,
-                    this.toSceneY(brick.y + brick.height / 2) - profile.depthY,
-                    22,
+                this.placeBrick(
+                    this.brickDepthMesh, i, x + profile.depthX, y - profile.depthY, 22,
+                    brick.width * profile.depthScale, brick.height * profile.depthScale,
                 );
-                this.dummy.scale.set(brick.width * profile.depthScale, brick.height * profile.depthScale, 1);
-                this.dummy.updateMatrix();
-                this.brickDepthMesh.setMatrixAt(i, this.dummy.matrix);
-                this.brickDepthMesh.setColorAt(i, this.depthColor.set(brick.color).multiplyScalar(profile.depthTint));
+                this.brickDepthMesh.setColorAt(i, this.depthColor.copy(color).multiplyScalar(profile.depthTint));
             }
+
+            this.brickLightBatch.add(
+                x,
+                y,
+                brick.width * (brick.lightScale + profile.lightBoost),
+                brick.height * (brick.lightScale + 0.65 + profile.lightBoost),
+                brick.color,
+                brick.lightAlpha,
+            );
         }
+        this.brickLightBatch.end();
 
         this.brickDepthMesh.count = useDepthMesh ? activeCount : 0;
         if (useDepthMesh) {
@@ -1471,73 +1471,41 @@ class ShatterThreeGameplayRenderer {
         this.brickMesh.count = activeCount;
         this.brickMesh.instanceMatrix.needsUpdate = true;
         if (this.brickMesh.instanceColor) this.brickMesh.instanceColor.needsUpdate = true;
-
-        for (let i = 0; i < activeCount; i++) {
-            const brick = snapshot.brickBodies[i];
-            const light = this.brickLightSprites[i];
-            light.visible = true;
-            light.position.x = this.toSceneX(brick.x + brick.width / 2);
-            light.position.y = this.toSceneY(brick.y + brick.height / 2);
-            light.material.color.set(brick.color);
-            light.material.opacity = brick.lightAlpha;
-            light.scale.set(
-                brick.width * (brick.lightScale + profile.lightBoost),
-                brick.height * (brick.lightScale + 0.65 + profile.lightBoost),
-                1,
-            );
-        }
-
-        for (let i = activeCount; i < this.brickLightSprites.length; i++) {
-            this.brickLightSprites[i].visible = false;
-        }
     }
 
     updateBalls(snapshot) {
-        const activeCount = Math.min(snapshot.ballBodies.length, this.maxBalls);
-
-        for (let i = 0; i < activeCount; i++) {
-            const ball = snapshot.ballBodies[i];
-            const glow = this.ballGlowSprites[i];
-            const core = this.ballCoreSprites[i];
-            const showGlow = ball.glowAlpha > 0.001;
-
-            glow.visible = showGlow;
-            glow.position.x = this.toSceneX(ball.x);
-            glow.position.y = this.toSceneY(ball.y);
-            glow.material.color.set(ball.color);
-            glow.material.opacity = ball.glowAlpha;
-            glow.scale.set(ball.radius * 5.2, ball.radius * 5.2, 1);
-
-            core.visible = true;
-            core.position.x = this.toSceneX(ball.x);
-            core.position.y = this.toSceneY(ball.y);
-            core.material.color.set(ball.color);
-            core.material.opacity = ball.coreAlpha ?? 0.96;
-            core.scale.set(ball.radius * (ball.coreScale ?? 2.25), ball.radius * (ball.coreScale ?? 2.25), 1);
+        this.ballGlowBatch.begin();
+        this.ballCoreBatch.begin();
+        for (const ball of snapshot.ballBodies) {
+            const x = this.toSceneX(ball.x);
+            const y = this.toSceneY(ball.y);
+            if (ball.glowAlpha > 0.001) {
+                this.ballGlowBatch.add(x, y, ball.radius * 5.2, ball.radius * 5.2, ball.color, ball.glowAlpha);
+            }
+            const size = ball.radius * (ball.coreScale ?? 2.25);
+            this.ballCoreBatch.add(x, y, size, size, ball.color, ball.coreAlpha ?? 0.96);
         }
-
-        for (let i = activeCount; i < this.ballGlowSprites.length; i++) {
-            this.ballGlowSprites[i].visible = false;
-            this.ballCoreSprites[i].visible = false;
-        }
+        this.ballGlowBatch.end();
+        this.ballCoreBatch.end();
     }
 
     render(snapshot) {
         if (!this.ready || !snapshot) return;
-        const profile = getGameplayThemeProfile(snapshot.themeKey);
         this.updateTheme(snapshot.brickStyle || 'glass');
         this.gameplayRoot.position.x = snapshot.useThreeGameplay ? (snapshot.gameplayShakeX ?? 0) : 0;
         this.gameplayRoot.position.y = snapshot.useThreeGameplay ? -(snapshot.gameplayShakeY ?? 0) : 0;
-        this.gameplayRoot.scale.setScalar(snapshot.useThreeGameplay ? 1 + (snapshot.depthPulse ?? 0) * profile.pulseScale : 1);
+        // No zoom here: the 2D canvas draws HP numbers, items and the paddle on top at a fixed scale.
         if (snapshot.useThreeGameplay) {
             this.updateBricks(snapshot);
             this.updateBalls(snapshot);
         } else {
             this.brickDepthMesh.count = 0;
             this.brickMesh.count = 0;
-            for (const light of this.brickLightSprites) light.visible = false;
-            for (const glow of this.ballGlowSprites) glow.visible = false;
-            for (const core of this.ballCoreSprites) core.visible = false;
+            this.drawnBricksVersion = null;
+            for (const batch of [this.brickLightBatch, this.ballGlowBatch, this.ballCoreBatch]) {
+                batch.begin();
+                batch.end();
+            }
         }
         this.renderer.render(this.scene, this.camera);
     }
@@ -1594,64 +1562,17 @@ class ShatterThreeOverlayRenderer {
         this.brickFlashTexture = createBrickFlashTexture();
         this.haloTexture = createParticleTexture();
         this.slashTexture = createSlashTexture();
-        this.brickFlashSprites = Array.from({ length: this.maxBrickFlashes }, () => {
-            const sprite = new Sprite(new SpriteMaterial({
-                map: this.brickFlashTexture,
-                color: '#ffffff',
-                transparent: true,
-                opacity: 0,
-                blending: AdditiveBlending,
-                depthWrite: false,
-            }));
-            sprite.visible = false;
-            sprite.position.z = 140;
-            this.overlayRoot.add(sprite);
-            return sprite;
+        this.brickFlashBatch = new SpriteBatch({
+            parent: this.overlayRoot, texture: this.brickFlashTexture, capacity: this.maxBrickFlashes, z: 140,
         });
-
-        this.impactSliceSprites = Array.from({ length: this.maxImpactSlices }, () => {
-            const sprite = new Sprite(new SpriteMaterial({
-                map: this.slashTexture,
-                color: '#ffffff',
-                transparent: true,
-                opacity: 0,
-                blending: AdditiveBlending,
-                depthWrite: false,
-            }));
-            sprite.visible = false;
-            sprite.position.z = 146;
-            this.overlayRoot.add(sprite);
-            return sprite;
+        this.impactSliceBatch = new SpriteBatch({
+            parent: this.overlayRoot, texture: this.slashTexture, capacity: this.maxImpactSlices, z: 146,
         });
-
-        this.itemGlowSprites = Array.from({ length: this.maxItemGlows }, () => {
-            const sprite = new Sprite(new SpriteMaterial({
-                map: this.haloTexture,
-                color: '#ffffff',
-                transparent: true,
-                opacity: 0,
-                blending: AdditiveBlending,
-                depthWrite: false,
-            }));
-            sprite.visible = false;
-            sprite.position.z = 118;
-            this.overlayRoot.add(sprite);
-            return sprite;
+        this.itemGlowBatch = new SpriteBatch({
+            parent: this.overlayRoot, texture: this.haloTexture, capacity: this.maxItemGlows, z: 118,
         });
-
-        this.bulletGlowSprites = Array.from({ length: this.maxBulletGlows }, () => {
-            const sprite = new Sprite(new SpriteMaterial({
-                map: this.haloTexture,
-                color: '#ffffff',
-                transparent: true,
-                opacity: 0,
-                blending: AdditiveBlending,
-                depthWrite: false,
-            }));
-            sprite.visible = false;
-            sprite.position.z = 122;
-            this.overlayRoot.add(sprite);
-            return sprite;
+        this.bulletGlowBatch = new SpriteBatch({
+            parent: this.overlayRoot, texture: this.haloTexture, capacity: this.maxBulletGlows, z: 122,
         });
 
         this.comboPulseSprite = new Sprite(new SpriteMaterial({
@@ -1694,85 +1615,66 @@ class ShatterThreeOverlayRenderer {
     }
 
     updateBrickFlashes(snapshot) {
-        const activeCount = Math.min(snapshot.brickFlashes.length, this.brickFlashSprites.length);
-
-        for (let i = 0; i < activeCount; i++) {
-            const flash = snapshot.brickFlashes[i];
-            const sprite = this.brickFlashSprites[i];
-            sprite.visible = true;
-            sprite.position.x = this.toSceneX(flash.x);
-            sprite.position.y = this.toSceneY(flash.y);
-            sprite.material.opacity = clamp(flash.alpha * 0.95, 0, 0.88);
-            sprite.scale.set(flash.width + 14, flash.height + 10, 1);
+        this.brickFlashBatch.begin();
+        for (const flash of snapshot.brickFlashes) {
+            this.brickFlashBatch.add(
+                this.toSceneX(flash.x),
+                this.toSceneY(flash.y),
+                flash.width + 14,
+                flash.height + 10,
+                '#ffffff',
+                clamp(flash.alpha * 0.95, 0, 0.88),
+            );
         }
-
-        for (let i = activeCount; i < this.brickFlashSprites.length; i++) {
-            this.brickFlashSprites[i].visible = false;
-        }
+        this.brickFlashBatch.end();
     }
 
     updateItemGlows(snapshot) {
-        const activeCount = Math.min(snapshot.itemGlows.length, this.itemGlowSprites.length);
-
-        for (let i = 0; i < activeCount; i++) {
-            const glow = snapshot.itemGlows[i];
-            const sprite = this.itemGlowSprites[i];
+        this.itemGlowBatch.begin();
+        for (const glow of snapshot.itemGlows) {
             const diameter = glow.radius * 3.1;
-            sprite.visible = true;
-            sprite.position.x = this.toSceneX(glow.x);
-            sprite.position.y = this.toSceneY(glow.y);
-            sprite.material.color.set(glow.color);
-            sprite.material.opacity = clamp(glow.alpha * 0.92, 0, 0.52);
-            sprite.scale.set(diameter, diameter, 1);
+            this.itemGlowBatch.add(
+                this.toSceneX(glow.x),
+                this.toSceneY(glow.y),
+                diameter,
+                diameter,
+                glow.color,
+                clamp(glow.alpha * 0.92, 0, 0.52),
+            );
         }
-
-        for (let i = activeCount; i < this.itemGlowSprites.length; i++) {
-            this.itemGlowSprites[i].visible = false;
-        }
+        this.itemGlowBatch.end();
     }
 
     updateImpactSlices(snapshot) {
-        const activeCount = Math.min(snapshot.impactSlices.length, this.impactSliceSprites.length);
-
-        for (let i = 0; i < activeCount; i++) {
-            const slice = snapshot.impactSlices[i];
-            const sprite = this.impactSliceSprites[i];
-            sprite.visible = true;
-            sprite.position.x = this.toSceneX(slice.x);
-            sprite.position.y = this.toSceneY(slice.y);
-            sprite.material.color.set(slice.color);
-            sprite.material.opacity = clamp(slice.life * 0.86, 0, 0.82);
-            sprite.material.rotation = slice.angle;
-            sprite.scale.set(
+        this.impactSliceBatch.begin();
+        for (const slice of snapshot.impactSlices) {
+            this.impactSliceBatch.add(
+                this.toSceneX(slice.x),
+                this.toSceneY(slice.y),
                 slice.length,
                 slice.thickness * (1.2 + (1 - slice.life) * 0.6),
-                1,
+                slice.color,
+                clamp(slice.life * 0.86, 0, 0.82),
+                slice.angle,
             );
         }
-
-        for (let i = activeCount; i < this.impactSliceSprites.length; i++) {
-            this.impactSliceSprites[i].visible = false;
-        }
+        this.impactSliceBatch.end();
     }
 
     updateBulletGlows(snapshot) {
-        const activeCount = Math.min(snapshot.bulletGlows.length, this.bulletGlowSprites.length);
-
-        for (let i = 0; i < activeCount; i++) {
-            const glow = snapshot.bulletGlows[i];
-            const sprite = this.bulletGlowSprites[i];
+        this.bulletGlowBatch.begin();
+        for (const glow of snapshot.bulletGlows) {
             const diameter = glow.radius * 2.8;
-            sprite.visible = true;
-            sprite.position.x = this.toSceneX(glow.x);
-            sprite.position.y = this.toSceneY(glow.y);
-            sprite.material.color.set(glow.color);
-            sprite.material.opacity = clamp(glow.alpha, 0, 0.46);
-            sprite.scale.set(diameter, diameter * 1.4, 1);
+            this.bulletGlowBatch.add(
+                this.toSceneX(glow.x),
+                this.toSceneY(glow.y),
+                diameter,
+                diameter * 1.4,
+                glow.color,
+                clamp(glow.alpha, 0, 0.46),
+            );
         }
-
-        for (let i = activeCount; i < this.bulletGlowSprites.length; i++) {
-            this.bulletGlowSprites[i].visible = false;
-        }
+        this.bulletGlowBatch.end();
     }
 
     updatePaddleAura(snapshot) {
@@ -1814,7 +1716,6 @@ class ShatterThreeOverlayRenderer {
         this.flashPlane.material.opacity = clamp(snapshot.overlayFlashAlpha * 1.15, 0, 0.42);
         this.overlayRoot.position.x = snapshot.overlayShakeX ?? 0;
         this.overlayRoot.position.y = -(snapshot.overlayShakeY ?? 0);
-        this.overlayRoot.scale.setScalar(1 + (snapshot.depthPulse ?? 0) * 0.025);
         this.updateBrickFlashes(snapshot);
         this.updateImpactSlices(snapshot);
         this.updateItemGlows(snapshot);
