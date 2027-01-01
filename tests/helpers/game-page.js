@@ -132,7 +132,7 @@ async function enterNameScreen(page, touch = false) {
     if (touch) {
         for (let i = 0; i < 3; i++) await page.evaluate(() => gameTest.loseBalls());
         assert.equal((await snapshot(page)).state, 'GAME_OVER');
-        await page.locator('#game').tap();
+        await page.locator('#results-ranking').tap();
     } else {
         await page.keyboard.press('q');
         await page.keyboard.press('q');

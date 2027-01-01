@@ -431,6 +431,7 @@ const startGameButton = document.getElementById('start-game');
 const rankingMenuButton = document.getElementById('show-ranking');
 const resumeGameButton = document.getElementById('resume-game');
 const quitGameButton = document.getElementById('quit-game');
+const runResults = document.getElementById('run-results');
 const ctx = canvas.getContext('2d');
 canvas.width = W;
 canvas.height = H;
@@ -1584,6 +1585,8 @@ function isHighScore(sc) {
 // GAME STATE
 // ═══════════════════════════════════════════════════════════════
 let state = 'MENU';
+let resultAction = 'ranking';
+let destroyedBricks = 0, peakBalls = 1;
 let runSeed = 0;
 let gameplayRandom = createSeededRandom(runSeed);
 let upgrades = { ammo: 0, fire: 0, multi: 0 };
@@ -1797,15 +1800,20 @@ function syncUiControls() {
     menuControls.hidden = state !== 'MENU';
     pauseControls.hidden = state !== 'PAUSED';
     pauseGameButton.hidden = state !== 'PLAYING';
-    soundButton.hidden = state === 'UPGRADE' || state === 'NAME_INPUT';
+    soundButton.hidden = ['UPGRADE', 'NAME_INPUT', 'GAME_OVER'].includes(state);
+    runResults.hidden = state !== 'GAME_OVER';
     upgradeControls.hidden = state !== 'UPGRADE';
-    canvas.inert = ['MENU', 'PAUSED', 'NAME_INPUT', 'UPGRADE'].includes(state);
+    canvas.inert = ['MENU', 'PAUSED', 'NAME_INPUT', 'UPGRADE', 'GAME_OVER'].includes(state);
     if (state === 'MENU' || state === 'RANKING') {
         rankingCache = null;
         loadRanking();
         document.getElementById('menu-notice').textContent = rankingStorageNotice;
     }
-    if (state === 'UPGRADE') {
+    if (state === 'GAME_OVER') {
+        pressedKeys.clear();
+        showRunResults();
+        document.getElementById('results-ranking').focus({ preventScroll: true });
+    } else if (state === 'UPGRADE') {
         pressedKeys.clear();
         document.getElementById('upgrade-summary').textContent = `Stage ${level + 1} cleared · Your bonuses: +${upgrades.ammo * 3} ammo, +${upgrades.fire * 2}s fire, +${upgrades.multi * 3} multi balls`;
         upgradeControls.querySelector('button').focus({ preventScroll: true });
@@ -1844,16 +1852,14 @@ window.addEventListener('storage', event => {
         rankingCache = null;
         loadRanking();
         document.getElementById('menu-notice').textContent = rankingStorageNotice;
+        if (state === 'GAME_OVER') showRunResults();
     }
 });
 
 function closeNameEntry() {
     nameEntry.hidden = true;
-    canvas.inert = false;
     pressedKeys.clear();
-    state = 'RANKING';
-    syncUiControls();
-    canvas.focus({ preventScroll: true });
+    finishRunAction();
 }
 
 nameForm.addEventListener('submit', (event) => {
@@ -1899,15 +1905,25 @@ canvas.addEventListener('click', (e) => {
 
     if (state === 'PLAYING') {
         fireBullet();
-    } else if (state === 'GAME_OVER') {
-        proceedFromGameOver();
     } else if (state === 'RANKING') {
         state = 'MENU';
     }
 });
 
-function proceedFromGameOver() {
-    if (!isHighScore(score)) { state = 'RANKING'; return; }
+document.getElementById('results-ranking').addEventListener('click', () => proceedFromGameOver('ranking'));
+document.getElementById('retry-run').addEventListener('click', () => proceedFromGameOver('retry'));
+document.getElementById('results-menu').addEventListener('click', () => proceedFromGameOver('menu'));
+
+function finishRunAction() {
+    if (resultAction === 'retry') return startGame(runSeed);
+    state = resultAction === 'menu' ? 'MENU' : 'RANKING';
+    syncUiControls();
+}
+
+function proceedFromGameOver(action) {
+    if (state !== 'GAME_OVER') return;
+    resultAction = action;
+    if (!isHighScore(score)) return finishRunAction();
     state = 'NAME_INPUT';
     pressedKeys.clear();
     isComposingName = false;
@@ -1929,8 +1945,9 @@ function quitGame() {
 }
 
 document.addEventListener('keydown', e => {
-    if (state === 'UPGRADE' && e.key === 'Tab') {
-        const buttons = [...upgradeControls.querySelectorAll('button')];
+    if ((state === 'UPGRADE' || state === 'GAME_OVER') && e.key === 'Tab') {
+        const dialog = state === 'UPGRADE' ? upgradeControls : runResults;
+        const buttons = [...dialog.querySelectorAll('button')];
         const index = buttons.indexOf(document.activeElement);
         e.preventDefault();
         buttons[(index + (e.shiftKey ? -1 : 1) + buttons.length) % buttons.length].focus();
@@ -1976,10 +1993,6 @@ document.addEventListener('keydown', e => {
     if (state === 'PAUSED') {
         if (e.key === 'Escape' || e.key === 'p' || e.key === 'P' || e.key === ' ') { state = 'PLAYING'; syncUiControls(); return; }
         if (e.key === 'q' || e.key === 'Q') { quitGame(); return; }
-    }
-    if (state === 'GAME_OVER') {
-        // Focus moves into the name field, where the same key press would submit it empty.
-        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); proceedFromGameOver(); return; }
     }
     if (state === 'RANKING') {
         if (e.key === 'Enter' || e.key === ' ' || e.key === 'Escape') { state = 'MENU'; return; }
@@ -2038,13 +2051,14 @@ function applyItem(item) {
     switch (item.type.id) {
         case 'MULTI_BALL': {
             playSound('multiBall');
-            shake.intensity = 6;
+            if (!prefersReducedMotion) shake.intensity = 6;
             const src = pickMultiBallSource(balls, { x: W / 2, y: H / 2 }, gameplayRandom);
             const count = Math.min(MULTI_BALL_COUNT + upgrades.multi * 3, MAX_BALLS - balls.length);
             for (let i = 0; i < count; i++) {
                 const angle = (i / count) * Math.PI * 1.5 - Math.PI * 0.75;
                 balls.push(createBall(src.x, src.y, angle));
             }
+            peakBalls = Math.max(peakBalls, balls.length);
             break;
         }
         case 'WIDE_PADDLE':
@@ -2057,7 +2071,7 @@ function applyItem(item) {
         case 'MEGA_BALL':
             playSound('megaBall');
             effects.megaBall = MEGA_BALL_DURATION_MS;
-            shake.intensity = 4;
+            if (!prefersReducedMotion) shake.intensity = 4;
             break;
     }
 }
@@ -2088,6 +2102,7 @@ function damageBrick(br, { source, nx, ny }) {
     applyBrickHitFeedback(br, { nx, ny, destroyed });
     if (destroyed) {
         br.alive = false;
+        destroyedBricks++;
         lastDestructionTime = gameplayTimeMs;
     }
     const dropX = br.x + br.w / 2, dropY = br.y + br.h / 2;
@@ -2101,10 +2116,17 @@ function damageBrick(br, { source, nx, ny }) {
     markBrickChanged(br);
 }
 
-function startGame() {
+function getRunSeed() {
     const requestedSeed = new URLSearchParams(location.search).get('seed');
-    runSeed = requestedSeed !== null && /^\d{1,10}$/.test(requestedSeed)
+    return requestedSeed !== null && /^\d{1,10}$/.test(requestedSeed)
         ? Number(requestedSeed) >>> 0 : crypto.getRandomValues(new Uint32Array(1))[0];
+}
+
+function startGame(seed = getRunSeed()) {
+    runSeed = seed;
+    destroyedBricks = 0;
+    peakBalls = 1;
+    comboDisplay.alpha = 0;
     gameplayRandom = createSeededRandom(runSeed);
     upgrades = { ammo: 0, fire: 0, multi: 0 };
     score = 0; lives = START_LIVES; level = 0;
@@ -3596,18 +3618,18 @@ function renderStageClear() {
     if (maxCombo > 1) neonText(`Max Combo: ${maxCombo}x`, W / 2, H * 0.55, 20, theme.text2, 8);
 }
 
-function renderGameOver() {
-    ctx.fillStyle = 'rgba(0,0,0,0.7)'; ctx.fillRect(0, 0, W, H);
-    neonText('GAME OVER', W / 2, H * 0.28, 58, theme.text2, 28);
-    neonText(`Final Score: ${score.toLocaleString()}`, W / 2, H * 0.42, 30, theme.text3, 14);
-    neonText(`Stage: ${level + 1}  |  Max Combo: ${maxCombo}x`, W / 2, H * 0.51, 17, '#aaa', 5);
-
-    const blink = Math.sin(frameCount * 0.06) * 0.4 + 0.6;
-    ctx.globalAlpha = blink;
-    if (isHighScore(score)) neonText('🏆 NEW HIGH SCORE! Click or Enter', W / 2, H * 0.64, 20, '#00ff88', 12);
-    else neonText('Click or Enter to continue', W / 2, H * 0.64, 20, '#fff', 8);
-    ctx.globalAlpha = 1;
-    renderRankingStorageNotice(H * 0.73);
+function showRunResults() {
+    const seconds = Math.floor(Math.round(gameplayTimeMs) / 1000);
+    document.getElementById('final-score').textContent = score.toLocaleString();
+    document.getElementById('best-score').hidden = score <= (loadRanking()[0]?.score ?? 0);
+    document.getElementById('final-stage').textContent = level + 1;
+    document.getElementById('final-bricks').textContent = destroyedBricks.toLocaleString();
+    document.getElementById('final-combo').textContent = `${maxCombo}×`;
+    document.getElementById('final-balls').textContent = peakBalls;
+    document.getElementById('final-time').textContent = `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
+    document.getElementById('retry-seed').textContent = `Retry with seed ${runSeed}`;
+    document.getElementById('results-notice').textContent = rankingStorageNotice
+        || (isHighScore(score) ? 'Choose an option, then save or skip your score.' : '');
 }
 
 function renderNameInput() {
@@ -3844,7 +3866,6 @@ function render() {
         if (state === 'PAUSED') renderPausedScreen();
         else if (state === 'STAGE_INTRO') renderStageIntro();
         else if (state === 'STAGE_CLEAR') renderStageClear();
-        else if (state === 'GAME_OVER') renderGameOver();
         else if (resumeHoldMs > 0) neonText('READY', W / 2, H * 0.62, 48, theme.text3, 20);
     }
     ctx.restore();

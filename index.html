@@ -50,6 +50,29 @@
             <button type="button" data-upgrade="multi"><strong>More balls</strong><span>+3 balls per multi ball pickup (200 total max)</span></button>
         </div>
     </section>
+    <section id="run-results" role="dialog" aria-modal="true" aria-labelledby="results-title" hidden>
+        <div class="results-panel">
+            <div>
+                <h1 id="results-title">Game over</h1>
+                <p class="score-line"><span id="final-score"></span> pts</p>
+                <p id="best-score" hidden>New high score</p>
+            </div>
+            <dl>
+                <dt>Stage reached</dt><dd id="final-stage"></dd>
+                <dt>Bricks destroyed</dt><dd id="final-bricks"></dd>
+                <dt>Highest combo</dt><dd id="final-combo"></dd>
+                <dt>Peak balls</dt><dd id="final-balls"></dd>
+                <dt>Play time</dt><dd id="final-time"></dd>
+            </dl>
+            <p id="results-notice"></p>
+            <div class="name-actions">
+                <button type="button" id="results-ranking">Ranking</button>
+                <button type="button" id="retry-run">Retry</button>
+                <button type="button" id="results-menu">Menu</button>
+            </div>
+            <p id="retry-seed"></p>
+        </div>
+    </section>
     <section id="name-entry" role="dialog" aria-modal="true" aria-labelledby="name-title" hidden>
         <form id="name-form">
             <h1 id="name-title">Enter your name</h1>

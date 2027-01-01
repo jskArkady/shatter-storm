@@ -273,7 +273,7 @@ test('the loop draws once per simulation step and stops behind the opaque small-
 });
 
 for (const reducedMotion of ['reduce', 'no-preference']) {
-    test(`combo impacts respect reduced motion: ${reducedMotion}`, { timeout: 60000 }, async t => {
+    test(`combo and item impacts respect reduced motion: ${reducedMotion}`, { timeout: 60000 }, async t => {
         const page = await createGamePage(t, { reducedMotion });
         if (!page) return;
         await startGame(page);
@@ -288,6 +288,10 @@ for (const reducedMotion of ['reduce', 'no-preference']) {
             assert.equal((await snapshot(page)).shake.y, 0);
         } else {
             assert.ok(hit.shake.intensity > 0);
+        }
+        for (const [id, intensity] of [['MULTI_BALL', 6], ['MEGA_BALL', 4]]) {
+            await page.evaluate(id => gameTest.grantItem(id), id);
+            assert.equal((await snapshot(page)).shake.intensity, reducedMotion === 'reduce' ? 0 : intensity);
         }
     });
 }
@@ -629,4 +633,97 @@ test('canvas brick updates coalesce until render and visual randomness cannot al
     const second = await page.evaluate(() => gameTest.randomScenario());
     assert.deepEqual(second, first);
     assert.equal((await snapshot(page)).runSeed, 42);
+});
+
+test('run results span stages and retry restores the original seed with fresh stats', { timeout: 60000 }, async t => {
+    const page = await createGamePage(t);
+    if (!page) return;
+    await startGame(page);
+    const initial = await snapshot(page);
+    await page.evaluate(() => {
+        gameTest.setupScenario({ hp: 1 });
+        gameTest.step();
+        gameTest.finishClear();
+    });
+    await page.locator('[data-upgrade="ammo"]').click();
+    await page.evaluate(() => {
+        gameTest.finishIntro();
+        gameTest.grantItem('MULTI_BALL');
+        gameTest.parkBall();
+        gameTest.step(60);
+    });
+    await page.keyboard.press('q');
+    await step(page, 120);
+    await page.keyboard.press('q');
+    const stats = page.locator('#run-results dd');
+    assert.deepEqual(await stats.allTextContents(), ['2', '1', '1×', '16', '0:01']);
+    const score = (await snapshot(page)).score;
+    assert.equal(await page.locator('#final-score').textContent(), score.toLocaleString());
+    assert.equal(await page.locator('#best-score').isVisible(), true);
+    await page.keyboard.press('Tab');
+    await page.keyboard.press('Enter');
+    await page.locator('#player-name').fill('Retry');
+    await page.keyboard.press('Enter');
+    const retry = await snapshot(page);
+    assert.equal(retry.state, 'STAGE_INTRO');
+    assert.equal(retry.ranking.length, 1);
+    assert.equal(retry.ranking[0].score, score);
+    for (const key of ['runSeed', 'level', 'score', 'upgrades', 'gameplayTimeMs', 'balls', 'bulletsLeft']) {
+        assert.deepEqual(retry[key], initial[key], key);
+    }
+    await page.evaluate(() => gameTest.finishIntro());
+    await page.keyboard.press('q');
+    await page.keyboard.press('q');
+    assert.deepEqual(await stats.allTextContents(), ['1', '0', '0×', '1', '0:00']);
+    assert.equal(await page.locator('#best-score').isVisible(), false);
+    await page.locator('#results-menu').click();
+    await page.keyboard.press('Escape');
+    assert.equal((await snapshot(page)).state, 'MENU');
+});
+
+test('touch results fit narrow screens and allow retry after skipping a score', { timeout: 60000 }, async t => {
+    const page = await createGamePage(t, { touch: true, seed: 0 });
+    if (!page) return;
+    await page.setViewportSize({ width: 320, height: 568 });
+    await startGame(page, true);
+    await page.evaluate(() => { for (let i = 0; i < 3; i++) gameTest.loseBalls(); });
+    for (const viewport of [{ width: 320, height: 568 }, { width: 568, height: 320 }]) {
+        await page.setViewportSize(viewport);
+        assert.ok(await page.locator('#run-results').evaluate(el =>
+            el.scrollWidth <= el.clientWidth && el.scrollHeight <= el.clientHeight));
+        for (const button of await page.locator('#run-results button').all()) {
+            const box = await button.boundingBox();
+            assert.ok(box.height >= 44 && box.y + box.height <= viewport.height);
+        }
+    }
+    await page.locator('#retry-run').tap();
+    await page.locator('#skip-name').tap();
+    const retry = await snapshot(page);
+    assert.equal(retry.state, 'STAGE_INTRO');
+    assert.equal(retry.lives, 3);
+    assert.equal(retry.runSeed, 0);
+    assert.equal(retry.ranking.length, 0);
+});
+
+test('a full ranking can remove score eligibility while results are open', { timeout: 60000 }, async t => {
+    const page = await createGamePage(t);
+    if (!page) return;
+    await startGame(page);
+    await page.evaluate(() => gameTest.hitBrickAtCombo(4));
+    await page.keyboard.press('q');
+    await page.keyboard.press('q');
+    assert.equal(await page.locator('#best-score').isVisible(), true);
+    await page.evaluate(() => {
+        const entries = Array.from({ length: 10 }, (_, i) => ({
+            name: 'Player' + i, score: 10000 + i, level: 2, date: '09/17',
+        }));
+        localStorage.setItem('shatterStorm_v7', JSON.stringify(entries));
+        window.dispatchEvent(new StorageEvent('storage', { key: 'shatterStorm_v7' }));
+    });
+    assert.equal(await page.locator('#best-score').isVisible(), false);
+    assert.equal(await page.locator('#results-notice').textContent(), '');
+    await page.locator('#retry-run').click();
+    const retry = await snapshot(page);
+    assert.equal(retry.state, 'STAGE_INTRO');
+    assert.equal(retry.ranking.length, 10);
 });
